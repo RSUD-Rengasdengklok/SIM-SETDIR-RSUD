@@ -38,6 +38,24 @@ jobs:
       - name: Build production bundle
         run: bun run build
 
+      - name: Configure GitHub Pages metadata (.nojekyll & optional CNAME)
+        env:
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
+        run: |
+          touch dist/.nojekyll
+          DOMAIN="$(echo "$CUSTOM_DOMAIN" | xargs)"
+          if [ -n "$DOMAIN" ]; then
+            case "$DOMAIN" in
+              *.github.io|github.io)
+                echo "Melewati CNAME karena '$DOMAIN' adalah domain *.github.io (gunakan nama GitHub Organization + repo <org>.github.io)."
+                ;;
+              *)
+                echo "$DOMAIN" > dist/CNAME
+                echo "Berkas dist/CNAME dibuat otomatis untuk domain: $DOMAIN"
+                ;;
+            esac
+          fi
+
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
 
