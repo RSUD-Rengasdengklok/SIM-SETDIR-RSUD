@@ -3,10 +3,12 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  Loader2,
   Lock,
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -26,6 +28,7 @@ interface DigitalArchiveModuleProps {
     id: string,
     status: ArchiveDocument['statusDokumen']
   ) => void;
+  onDeleteArchive: (id: string) => Promise<void> | void;
   onSelectRequest: (req: UnitRequest) => void;
 }
 
@@ -43,6 +46,7 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
   activeRole,
   onAddArchive,
   onUpdateArchiveStatus,
+  onDeleteArchive,
   onSelectRequest,
 }) => {
   const [search, setSearch] = useState('');
@@ -50,6 +54,8 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
   const [accessFilter, setAccessFilter] = useState<string>('ALL');
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState<ArchiveDocument | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ArchiveDocument | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [nomorDokumen, setNomorDokumen] = useState('445/125/ND-SETDIR/XII/2026');
   const [judul, setJudul] = useState('');
@@ -61,7 +67,26 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
   const [ringkasan, setRingkasan] = useState('');
 
   const canManage =
-    activeRole === 'SEKRETARIS' || activeRole === 'DIREKTUR' || activeRole === 'KABID';
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'SEKRETARIS' ||
+    activeRole === 'DIREKTUR' ||
+    activeRole === 'KABID';
+
+  const canDelete = activeRole === 'SUPER_ADMIN' || activeRole === 'SEKRETARIS';
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !canDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await onDeleteArchive(deleteTarget.id);
+      if (selectedDoc?.id === deleteTarget.id) {
+        setSelectedDoc(null);
+      }
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const filteredArchives = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -364,6 +389,18 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
                           <span>Unduh</span>
                         </button>
                       )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(doc)}
+                          title="Hapus dokumen arsip"
+                          aria-label={`Hapus arsip ${doc.nomorDokumen}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#C83E3B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl hover:bg-[#FEE2E2] transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -415,13 +452,15 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
                 <p className="text-sm text-[#1E2F2D] leading-relaxed">{selectedDoc.ringkasan}</p>
               </div>
 
-              {(activeRole === 'SEKRETARIS' || activeRole === 'DIREKTUR') && (
+              {(activeRole === 'SUPER_ADMIN' ||
+                activeRole === 'SEKRETARIS' ||
+                activeRole === 'DIREKTUR') && (
                 <div className="pt-3 border-t border-[#E6EEEC] flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs text-[#516663] flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-[#CA9A24]" />
                     <span>Perbarui status pengesahan arsip:</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -442,6 +481,16 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
                     >
                       Sahkan Dokumen
                     </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(selectedDoc)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#C83E3B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl hover:bg-[#FEE2E2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus Arsip</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -595,6 +644,67 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Archive Confirmation Modal (Super Admin & Sekretaris Only) */}
+      {deleteTarget && canDelete && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#1E2F2D]/50">
+          <div className="w-full max-w-md bg-white rounded-[22px] shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 bg-[#C83E3B] text-white flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <span>Hapus Dokumen Arsip Digital</span>
+              </h3>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 text-white/80 hover:text-white disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-[#394E4B] leading-relaxed">
+                Apakah Anda yakin ingin menghapus dokumen arsip ini secara permanen dari Firestore? Tindakan ini tidak dapat dibatalkan.
+              </p>
+              <div className="p-3.5 rounded-xl bg-[#F7FAF9] border border-[#DCE6E4] space-y-1 text-xs">
+                <div className="font-mono font-bold text-[#3D5552]">
+                  {deleteTarget.nomorDokumen}
+                </div>
+                <div className="font-semibold text-[#1E2F2D] leading-snug">
+                  {deleteTarget.judul}
+                </div>
+                <div className="text-[11px] text-[#7B8E8B]">
+                  {deleteTarget.kategori} · {deleteTarget.tingkatAkses} · {deleteTarget.unitTerkait}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 text-xs font-medium text-[#516663] border border-[#DCE6E4] rounded-xl hover:bg-[#F7FAF9] disabled:opacity-40 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDelete()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#C83E3B] rounded-xl hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
+                >
+                  {deleting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{deleting ? 'Menghapus…' : 'Ya, Hapus Arsip'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

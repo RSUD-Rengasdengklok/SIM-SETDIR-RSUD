@@ -495,7 +495,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['statusDokumen', 'updatedAt']))
         );
 
-      allow delete: if isSignedIn() && isValidId(archiveId) && isSuperAdmin();
+      allow delete: if isSignedIn() && isValidId(archiveId) && isAdminOrSecretary();
     }
 
     // =========================================================================

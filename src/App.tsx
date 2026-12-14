@@ -76,6 +76,7 @@ import {
   createNotificationInFirestore,
   createRequestInFirestore,
   createUserProfileInFirestore,
+  deleteArchiveInFirestore,
   deleteMasterUnitInFirestore,
   deleteUserProfileInFirestore,
   fetchOrBootstrapUserProfile,
@@ -1162,6 +1163,25 @@ export default function App() {
     }
   };
 
+  const handleDeleteArchive = async (id: string) => {
+    if (
+      !currentUser ||
+      (currentUser.role !== 'SUPER_ADMIN' && currentUser.role !== 'SEKRETARIS')
+    ) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menghapus arsip.');
+      return;
+    }
+    const target = archives.find((a) => a.id === id);
+    try {
+      await deleteArchiveInFirestore(id);
+      showToast(
+        `Dokumen arsip ${target?.nomorDokumen ?? id} berhasil dihapus permanen dari Firestore.`
+      );
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
   const handleManualBackup = () => {
     if (!currentUser || !canModifyBackups(currentUser.role)) {
       showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menjalankan backup.');
@@ -1621,6 +1641,7 @@ export default function App() {
                     onUpdateArchiveStatus={(id, status) =>
                       void handleUpdateArchiveStatus(id, status)
                     }
+                    onDeleteArchive={handleDeleteArchive}
                     onSelectRequest={(req) => setSelectedRequestId(req.id)}
                   />
                 )}

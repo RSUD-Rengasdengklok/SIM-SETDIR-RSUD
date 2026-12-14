@@ -609,6 +609,16 @@ export async function updateArchiveStatusInFirestore(
   }
 }
 
+export async function deleteArchiveInFirestore(archiveId: string): Promise<void> {
+  const docId = sanitizeId(archiveId);
+  const path = `archives/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'archives', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function createNotificationInFirestore(
   notif: SystemNotification,
   createdByUid: string
