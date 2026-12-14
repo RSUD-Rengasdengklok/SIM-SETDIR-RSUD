@@ -19,7 +19,6 @@ import {
   BookOpen,
   ClipboardCheck,
   ClipboardPlus,
-  Code2,
   Database,
   DatabaseBackup,
   LayoutDashboard,
@@ -101,7 +100,6 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { DigitalArchiveModule } from './components/DigitalArchiveModule';
 import { BackupSecurityModule } from './components/BackupSecurityModule';
 import { SystemBlueprintView } from './components/SystemBlueprintView';
-import { AppsScriptStudio } from './components/AppsScriptStudio';
 import { NotificationDrawer } from './components/NotificationDrawer';
 import { LoginResult, LoginScreen } from './components/LoginScreen';
 import {
@@ -135,7 +133,6 @@ const ALL_NAV_ITEMS: {
   { id: 'kelola_akun', label: 'Kelola Akun', icon: Users },
   { id: 'backup', label: 'Backup & Ekspor', icon: DatabaseBackup },
   { id: 'blueprint', label: 'Perancangan Sistem', icon: BookOpen },
-  { id: 'apps_script', label: 'Apps Script Studio', icon: Code2 },
 ];
 
 const ACTIVE_UNIT_CHIPS = [
@@ -277,7 +274,9 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>(() => {
     try {
       const savedNav = localStorage.getItem(STORAGE_KEYS.ACTIVE_NAV) as NavSection | null;
-      if (savedNav) return savedNav;
+      if (savedNav && ALL_NAV_ITEMS.some((item) => item.id === savedNav)) {
+        return savedNav;
+      }
     } catch {
       // ignore
     }
@@ -1651,7 +1650,7 @@ export default function App() {
                   />
                 )}
 
-                {safeActiveNav === 'backup' && (
+                {safeActiveNav === 'backup' && canAccessNav(currentUser.role, 'backup') && (
                   <BackupSecurityModule
                     requests={visibleRequests}
                     archives={visibleArchives}
@@ -1671,12 +1670,8 @@ export default function App() {
                   />
                 )}
 
-                {safeActiveNav === 'blueprint' && (
+                {safeActiveNav === 'blueprint' && canAccessNav(currentUser.role, 'blueprint') && (
                   <SystemBlueprintView requests={visibleRequests} />
-                )}
-
-                {safeActiveNav === 'apps_script' && canAccessNav(currentUser.role, 'apps_script') && (
-                  <AppsScriptStudio />
                 )}
               </>
             )}

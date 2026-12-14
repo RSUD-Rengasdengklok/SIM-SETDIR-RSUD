@@ -43,8 +43,7 @@ export type NavSection =
   | 'arsip'
   | 'backup'
   | 'kelola_akun'
-  | 'blueprint'
-  | 'apps_script';
+  | 'blueprint';
 
 export interface MasterUnit {
   id: string;

@@ -24,7 +24,6 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'kelola_akun',
     'backup',
     'blueprint',
-    'apps_script',
   ],
   UNIT: ['ikhtisar', 'input_pengajuan', 'arsip'],
   KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip'],
@@ -37,9 +36,6 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'analitik',
     'arsip',
     'kelola_akun',
-    'backup',
-    'blueprint',
-    'apps_script',
   ],
 };
 
@@ -52,7 +48,6 @@ const FULL_ADMIN_NAVS: NavSection[] = [
   'kelola_akun',
   'backup',
   'blueprint',
-  'apps_script',
 ];
 
 export function normalizeRoleKey(role: UserRole | string): UserRole {
@@ -104,7 +99,7 @@ export function canManageUsers(role: UserRole): boolean {
 
 export function canModifyBackups(role: UserRole): boolean {
   const norm = normalizeRoleKey(role);
-  return norm === 'SUPER_ADMIN' || norm === 'SEKRETARIS';
+  return norm === 'SUPER_ADMIN';
 }
 
 export function filterRequestsByUser(

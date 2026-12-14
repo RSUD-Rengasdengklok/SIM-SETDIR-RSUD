@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -17,6 +17,8 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Filter,
   Search,
@@ -96,6 +98,27 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
+const ITEMS_PER_PAGE = 5;
+
+function buildPaginationItems(
+  current: number,
+  total: number
+): Array<number | 'ellipsis-left' | 'ellipsis-right'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const items: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) items.push('ellipsis-left');
+  for (let p = left; p <= right; p += 1) {
+    items.push(p);
+  }
+  if (right < total - 1) items.push('ellipsis-right');
+  items.push(total);
+  return items;
+}
+
 export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
   requests,
   activeRole,
@@ -106,6 +129,7 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
   const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [budgetFilter, setBudgetFilter] = useState<string>('ALL');
+  const [currentPage, setCurrentPage] = useState(1);
 
   const roleInfo = ROLES.find((r) => r.id === activeRole)!;
 
@@ -241,11 +265,34 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
     });
   }, [requests, search, stageFilter, categoryFilter, budgetFilter]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredRequests.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * ITEMS_PER_PAGE;
+  const paginatedRequests = useMemo(
+    () => filteredRequests.slice(startIndex, startIndex + ITEMS_PER_PAGE),
+    [filteredRequests, startIndex]
+  );
+  const paginationItems = useMemo(
+    () => buildPaginationItems(safePage, totalPages),
+    [safePage, totalPages]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, stageFilter, categoryFilter, budgetFilter]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   const resetFilters = () => {
     setSearch('');
     setStageFilter('ALL');
     setCategoryFilter('ALL');
     setBudgetFilter('ALL');
+    setCurrentPage(1);
   };
 
   return (
@@ -779,7 +826,7 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EDF2F1] text-sm">
-                {filteredRequests.map((req) => {
+                {paginatedRequests.map((req) => {
                   const stageMeta = STAGE_META[req.stage];
                   const stageColor = getStageTextStyle(req.stage);
                   return (
@@ -902,12 +949,85 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
           </div>
         )}
 
-        <div className="px-5 py-3.5 border-t border-[#E6EEEC] bg-[#F7FAF9] flex items-center justify-between text-xs text-[#7B8E8B]">
-          <span className="tabular-nums">
-            Menampilkan <strong className="text-[#1E2F2D]">{filteredRequests.length}</strong> dari{' '}
-            <strong className="text-[#1E2F2D]">{requests.length}</strong> pengajuan unit
-          </span>
-          <span>Data riil: Permintaan_Kerja (Form Responses 1 · 30/11/2026)</span>
+        <div className="px-5 py-3.5 border-t border-[#E6EEEC] bg-[#F7FAF9] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#7B8E8B]">
+          <div className="tabular-nums">
+            {filteredRequests.length === 0 ? (
+              <span>
+                Menampilkan <strong className="text-[#1E2F2D]">0</strong> dari{' '}
+                <strong className="text-[#1E2F2D]">{requests.length}</strong> pengajuan unit
+              </span>
+            ) : (
+              <span>
+                Menampilkan{' '}
+                <strong className="text-[#1E2F2D]">
+                  {startIndex + 1}–{Math.min(startIndex + ITEMS_PER_PAGE, filteredRequests.length)}
+                </strong>{' '}
+                dari <strong className="text-[#1E2F2D]">{filteredRequests.length}</strong> pengajuan
+                {filteredRequests.length !== requests.length
+                  ? ` (total ${requests.length} unit)`
+                  : ' unit'}
+                <span aria-hidden="true"> · </span>
+                <span>
+                  Halaman <strong className="text-[#1E2F2D]">{safePage}</strong>/{totalPages}
+                </span>
+              </span>
+            )}
+          </div>
+
+          {filteredRequests.length > 0 && (
+            <nav
+              aria-label="Navigasi halaman pengajuan"
+              className="flex items-center gap-1.5 flex-wrap"
+            >
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#394E4B] bg-white border border-[#DCE6E4] rounded-lg hover:bg-[#EDF2F1] disabled:opacity-45 disabled:hover:bg-white disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Sebelumnya</span>
+              </button>
+
+              <div className="flex items-center gap-1">
+                {paginationItems.map((item) =>
+                  typeof item === 'number' ? (
+                    <button
+                      key={item}
+                      type="button"
+                      aria-current={item === safePage ? 'page' : undefined}
+                      onClick={() => setCurrentPage(item)}
+                      className={`min-w-[30px] h-[30px] px-2 text-xs font-mono tabular-nums font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        item === safePage
+                          ? 'bg-[#3D5552] text-white'
+                          : 'bg-white border border-[#DCE6E4] text-[#394E4B] hover:bg-[#EDF2F1]'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  ) : (
+                    <span
+                      key={item}
+                      className="px-1 text-xs text-[#7B8E8B] select-none"
+                      aria-hidden="true"
+                    >
+                      …
+                    </span>
+                  )
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#394E4B] bg-white border border-[#DCE6E4] rounded-lg hover:bg-[#EDF2F1] disabled:opacity-45 disabled:hover:bg-white disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Berikutnya</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </nav>
+          )}
         </div>
       </section>
     </div>
