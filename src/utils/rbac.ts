@@ -3,6 +3,7 @@ import {
   BIDANG_LIST,
   DEFAULT_MASTER_UNITS,
   getSeksiByBidang,
+  LetterLog,
   MasterUnit,
   NavSection,
   normalizeOfficialBidang,
@@ -21,20 +22,30 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'input_pengajuan',
     'analitik',
     'arsip',
+    'ekspedisi_surat',
     'kelola_akun',
     'backup',
     'blueprint',
   ],
-  UNIT: ['ikhtisar', 'input_pengajuan', 'arsip'],
-  KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip'],
-  KABID: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip'],
-  DIREKTUR: ['ikhtisar', 'rekap_sekretaris', 'analitik', 'arsip', 'backup', 'blueprint'],
+  UNIT: ['ikhtisar', 'input_pengajuan', 'arsip', 'ekspedisi_surat'],
+  KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
+  KABID: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
+  DIREKTUR: [
+    'ikhtisar',
+    'rekap_sekretaris',
+    'analitik',
+    'arsip',
+    'ekspedisi_surat',
+    'backup',
+    'blueprint',
+  ],
   SEKRETARIS: [
     'ikhtisar',
     'rekap_sekretaris',
     'input_pengajuan',
     'analitik',
     'arsip',
+    'ekspedisi_surat',
     'kelola_akun',
   ],
 };
@@ -45,6 +56,7 @@ const FULL_ADMIN_NAVS: NavSection[] = [
   'input_pengajuan',
   'analitik',
   'arsip',
+  'ekspedisi_surat',
   'kelola_akun',
   'backup',
   'blueprint',
@@ -169,6 +181,41 @@ export function filterArchivesByUser(
   }
   // KASI & KABID: Umum RS and Internal Bidang
   return archives.filter((a) => a.tingkatAkses !== 'Terbatas Direksi');
+}
+
+export function filterLetterLogsByUser(
+  logs: LetterLog[],
+  user: UserAccount
+): LetterLog[] {
+  const role = normalizeRoleKey(user.role);
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+    return logs;
+  }
+  if (role === 'UNIT') {
+    if (user.unitScope === 'ALL') return logs;
+    const scope = user.unitScope.toLowerCase();
+    return logs.filter((l) =>
+      l.involvedUnits.some((u) => u.toLowerCase() === scope)
+    );
+  }
+  if (role === 'KASI') {
+    if (user.seksiScope && user.seksiScope !== 'ALL') {
+      const targetSeksi = user.seksiScope.toLowerCase();
+      return logs.filter((l) =>
+        l.involvedSeksis.some((s) => s.toLowerCase() === targetSeksi)
+      );
+    }
+    if (user.bidangScope === 'ALL') return logs;
+    const targetBidang = normalizeOfficialBidang(user.bidangScope).toLowerCase();
+    return logs.filter((l) =>
+      l.involvedBidangs.some((b) => b.toLowerCase() === targetBidang)
+    );
+  }
+  if (user.bidangScope === 'ALL') return logs;
+  const targetBidang = normalizeOfficialBidang(user.bidangScope).toLowerCase();
+  return logs.filter((l) =>
+    l.involvedBidangs.some((b) => b.toLowerCase() === targetBidang)
+  );
 }
 
 export function filterNotificationsByUser(

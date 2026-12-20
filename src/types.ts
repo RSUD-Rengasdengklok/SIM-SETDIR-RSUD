@@ -41,6 +41,7 @@ export type NavSection =
   | 'input_pengajuan'
   | 'analitik'
   | 'arsip'
+  | 'ekspedisi_surat'
   | 'backup'
   | 'kelola_akun'
   | 'blueprint';
@@ -163,6 +164,47 @@ export interface ArchiveDocument {
   ukuranFile: string;
   ringkasan: string;
   statusDokumen: 'Draft' | 'Review Sekretaris' | 'Disahkan Direktur';
+}
+
+export type LetterUrgency = 'Biasa' | 'Segera' | 'Sangat Segera';
+
+export const LETTER_URGENCY_LIST: LetterUrgency[] = [
+  'Biasa',
+  'Segera',
+  'Sangat Segera',
+];
+
+export type LetterStatus =
+  | 'DIAJUKAN_KE_SEKRETARIS'
+  | 'DISERAHKAN_KE_UNIT';
+
+export interface LetterLog {
+  id: string;
+  kodeAntrian: string;
+  handoverToken: string;
+  urgensi: LetterUrgency;
+  status: LetterStatus;
+  createdByUid: string;
+  tglMasukSurat: string;
+  namaPengaju: string;
+  unitPengaju: string;
+  bidangPengaju: string;
+  seksiPengaju: string;
+  perihal?: string;
+  ttdPengajuDataUrl: string;
+  submittedAtLabel: string;
+  tglDiberikanSurat?: string;
+  namaPenerima?: string;
+  unitPenerima?: string;
+  bidangPenerima?: string;
+  seksiPenerima?: string;
+  catatanPenyerahan?: string;
+  ttdPenerimaDataUrl?: string;
+  handedOverAtLabel?: string;
+  handedOverByUid?: string;
+  involvedUnits: string[];
+  involvedBidangs: string[];
+  involvedSeksis: string[];
 }
 
 export interface BackupSnapshot {

@@ -143,6 +143,31 @@ service cloud.firestore {
       return val in ['info', 'warning', 'urgent', 'success'];
     }
 
+    function isValidLetterUrgency(val) {
+      return val in ['Biasa', 'Segera', 'Sangat Segera'];
+    }
+
+    function isValidLetterStatus(val) {
+      return val in ['DIAJUKAN_KE_SEKRETARIS', 'DISERAHKAN_KE_UNIT'];
+    }
+
+    function isValidSignatureDataUrl(val) {
+      return val is string &&
+        val.size() >= 30 &&
+        val.size() <= 45000 &&
+        val.matches('^data:image/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isBoundedScopeList(arr) {
+      return arr is list &&
+        arr.size() >= 1 &&
+        arr.size() <= 2 &&
+        arr[0] is string &&
+        arr[0].size() >= 1 &&
+        arr[0].size() <= 120 &&
+        (arr.size() == 1 || (arr[1] is string && arr[1].size() >= 1 && arr[1].size() <= 120));
+    }
+
     function isBoundedAuditTrail(arr) {
       return arr is list && arr.size() <= 30 &&
         (arr.size() == 0 || (arr[0] is map && arr[0].keys().hasAll(['id', 'timestamp', 'actor', 'role', 'action', 'note'])));
@@ -320,14 +345,88 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidLetterLog(data) {
+      return data.keys().hasAll([
+          'id', 'kodeAntrian', 'handoverToken', 'urgensi', 'status', 'createdByUid',
+          'tglMasukSurat', 'namaPengaju', 'unitPengaju', 'bidangPengaju', 'seksiPengaju',
+          'perihal', 'ttdPengajuDataUrl', 'submittedAtLabel',
+          'tglDiberikanSurat', 'namaPenerima', 'unitPenerima', 'bidangPenerima',
+          'seksiPenerima', 'catatanPenyerahan', 'ttdPenerimaDataUrl',
+          'handedOverAtLabel', 'handedOverByUid',
+          'involvedUnits', 'involvedBidangs', 'involvedSeksis',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'kodeAntrian', 'handoverToken', 'urgensi', 'status', 'createdByUid',
+          'tglMasukSurat', 'namaPengaju', 'unitPengaju', 'bidangPengaju', 'seksiPengaju',
+          'perihal', 'ttdPengajuDataUrl', 'submittedAtLabel',
+          'tglDiberikanSurat', 'namaPenerima', 'unitPenerima', 'bidangPenerima',
+          'seksiPenerima', 'catatanPenyerahan', 'ttdPenerimaDataUrl',
+          'handedOverAtLabel', 'handedOverByUid',
+          'involvedUnits', 'involvedBidangs', 'involvedSeksis',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.kodeAntrian is string && data.kodeAntrian.size() >= 6 && data.kodeAntrian.size() <= 32 &&
+        data.handoverToken is string && data.handoverToken.size() >= 6 && data.handoverToken.size() <= 32 &&
+        isValidLetterUrgency(data.urgensi) &&
+        isValidLetterStatus(data.status) &&
+        isValidId(data.createdByUid) &&
+        data.tglMasukSurat is string && data.tglMasukSurat.size() >= 8 && data.tglMasukSurat.size() <= 20 &&
+        data.namaPengaju is string && data.namaPengaju.size() >= 2 && data.namaPengaju.size() <= 120 &&
+        data.unitPengaju is string && data.unitPengaju.size() >= 2 && data.unitPengaju.size() <= 120 &&
+        isValidBidang(data.bidangPengaju) &&
+        data.seksiPengaju is string && data.seksiPengaju.size() >= 2 && data.seksiPengaju.size() <= 120 &&
+        data.perihal is string && data.perihal.size() <= 300 &&
+        isValidSignatureDataUrl(data.ttdPengajuDataUrl) &&
+        data.submittedAtLabel is string && data.submittedAtLabel.size() <= 40 &&
+        data.tglDiberikanSurat is string && data.tglDiberikanSurat.size() <= 20 &&
+        data.namaPenerima is string && data.namaPenerima.size() <= 120 &&
+        data.unitPenerima is string && data.unitPenerima.size() <= 120 &&
+        data.bidangPenerima is string && data.bidangPenerima.size() <= 120 &&
+        data.seksiPenerima is string && data.seksiPenerima.size() <= 120 &&
+        data.catatanPenyerahan is string && data.catatanPenyerahan.size() <= 500 &&
+        data.ttdPenerimaDataUrl is string && data.ttdPenerimaDataUrl.size() <= 45000 &&
+        data.handedOverAtLabel is string && data.handedOverAtLabel.size() <= 40 &&
+        data.handedOverByUid is string && data.handedOverByUid.size() <= 128 &&
+        isBoundedScopeList(data.involvedUnits) &&
+        isBoundedScopeList(data.involvedBidangs) &&
+        isBoundedScopeList(data.involvedSeksis) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && (
+          (data.status == 'DIAJUKAN_KE_SEKRETARIS' &&
+            data.tglDiberikanSurat == '' &&
+            data.namaPenerima == '' &&
+            data.unitPenerima == '' &&
+            data.ttdPenerimaDataUrl == '' &&
+            data.handedOverByUid == '') ||
+          (data.status == 'DISERAHKAN_KE_UNIT' &&
+            data.tglDiberikanSurat.size() >= 8 &&
+            data.namaPenerima.size() >= 2 &&
+            data.unitPenerima.size() >= 2 &&
+            isValidBidang(data.bidangPenerima) &&
+            data.seksiPenerima.size() >= 2 &&
+            isValidSignatureDataUrl(data.ttdPenerimaDataUrl) &&
+            data.handedOverAtLabel.size() >= 8 &&
+            isValidId(data.handedOverByUid))
+        );
+    }
+
     // =========================================================================
-    // REQUEST ACCESS HELPERS (SHARED BY /requests & /requests/{id}/auditLogs)
+    // REQUEST & LETTER ACCESS HELPERS
     // =========================================================================
     function canReadRequestData(reqData) {
       return isExecutive() ||
         (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || reqData.bidang == currentUserDoc().bidangScope)) ||
         (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || reqData.seksi == currentUserDoc().seksiScope)) ||
         (hasRole('UNIT') && (currentUserDoc().unitScope == 'ALL' || reqData.instalasi == currentUserDoc().unitScope));
+    }
+
+    function canReadLetterLog(letterData) {
+      return isExecutive() ||
+        (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || currentUserDoc().bidangScope in letterData.involvedBidangs)) ||
+        (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || currentUserDoc().seksiScope in letterData.involvedSeksis)) ||
+        (hasRole('UNIT') && (currentUserDoc().unitScope == 'ALL' || currentUserDoc().unitScope in letterData.involvedUnits));
     }
 
     // =========================================================================
@@ -591,6 +690,63 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'seededBy', 'requestCount', 'archiveCount', 'updatedAt']);
 
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION 7: /letterLogs/{letterId} (QR LETTER EXPEDITION + DUAL TTD)
+    // =========================================================================
+    match /letterLogs/{letterId} {
+      // Single-document lookup by exact queue code (supports QR receipt & Stage 2 handover scan)
+      allow get: if isSignedIn() && isValidId(letterId) && (
+        canReadLetterLog(existing()) ||
+        isValidLetterStatus(existing().status)
+      );
+
+      // Listing is strictly locked to active RSUD staff scoped by RBAC (anonymous QR sessions cannot list)
+      allow list: if isSignedIn() && canReadLetterLog(existing());
+
+      allow create: if isSignedIn() &&
+        isValidId(letterId) &&
+        isValidLetterLog(incoming()) &&
+        incoming().id == letterId &&
+        incoming().kodeAntrian == letterId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'DIAJUKAN_KE_SEKRETARIS' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(letterId) &&
+        isValidLetterLog(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().kodeAntrian == existing().kodeAntrian &&
+        incoming().handoverToken == existing().handoverToken &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: One-time Stage 2 handover completion (terminal state lock once DISERAHKAN_KE_UNIT)
+          (existing().status == 'DIAJUKAN_KE_SEKRETARIS' &&
+            incoming().status == 'DISERAHKAN_KE_UNIT' &&
+            incoming().handedOverByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'tglDiberikanSurat', 'namaPenerima', 'unitPenerima',
+              'bidangPenerima', 'seksiPenerima', 'catatanPenyerahan',
+              'ttdPenerimaDataUrl', 'handedOverAtLabel', 'handedOverByUid',
+              'involvedUnits', 'involvedBidangs', 'involvedSeksis', 'updatedAt'
+            ])) ||
+          // Action 2: Super Admin / Sekretaris override & correction
+          (isAdminOrSecretary() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'urgensi', 'perihal', 'status', 'tglMasukSurat', 'namaPengaju',
+              'unitPengaju', 'bidangPengaju', 'seksiPengaju',
+              'tglDiberikanSurat', 'namaPenerima', 'unitPenerima',
+              'bidangPenerima', 'seksiPenerima', 'catatanPenyerahan',
+              'ttdPenerimaDataUrl', 'handedOverAtLabel', 'handedOverByUid',
+              'involvedUnits', 'involvedBidangs', 'involvedSeksis', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(letterId) && isAdminOrSecretary();
     }
   }
 }

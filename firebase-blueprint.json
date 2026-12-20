@@ -530,6 +530,167 @@
         }
       },
       "required": ["seeded", "seededBy", "requestCount", "archiveCount", "updatedAt"]
+    },
+    "LetterLog": {
+      "title": "LetterLog",
+      "description": "Catatan ekspedisi arsip surat berbasis QR dengan kode antrian otomatis, urgensi surat, dan validasi tanda tangan digital dua tahap (pengajuan ke sekretaris dan penyerahan ke unit terkait).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "kodeAntrian": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32
+        },
+        "handoverToken": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32
+        },
+        "urgensi": {
+          "type": "string",
+          "enum": ["Biasa", "Segera", "Sangat Segera"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DIAJUKAN_KE_SEKRETARIS", "DISERAHKAN_KE_UNIT"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tglMasukSurat": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "namaPengaju": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "unitPengaju": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "bidangPengaju": {
+          "type": "string",
+          "enum": [
+            "Bidang Pelayanan Kesehatan",
+            "Bidang Sarana Prasarana dan SDM",
+            "Bagian Tata Usaha"
+          ]
+        },
+        "seksiPengaju": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "perihal": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "ttdPengajuDataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 45000
+        },
+        "submittedAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "tglDiberikanSurat": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "namaPenerima": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "unitPenerima": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bidangPenerima": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "seksiPenerima": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "catatanPenyerahan": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ttdPenerimaDataUrl": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "handedOverAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "handedOverByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "involvedUnits": {
+          "type": "array",
+          "description": "Larik unit terlibat (maksimal 2 elemen: pengaju & penerima)"
+        },
+        "involvedBidangs": {
+          "type": "array",
+          "description": "Larik bidang terlibat (maksimal 2 elemen: pengaju & penerima)"
+        },
+        "involvedSeksis": {
+          "type": "array",
+          "description": "Larik seksi terlibat (maksimal 2 elemen: pengaju & penerima)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "kodeAntrian",
+        "handoverToken",
+        "urgensi",
+        "status",
+        "createdByUid",
+        "tglMasukSurat",
+        "namaPengaju",
+        "unitPengaju",
+        "bidangPengaju",
+        "seksiPengaju",
+        "perihal",
+        "ttdPengajuDataUrl",
+        "submittedAtLabel",
+        "tglDiberikanSurat",
+        "namaPenerima",
+        "unitPenerima",
+        "bidangPenerima",
+        "seksiPenerima",
+        "catatanPenyerahan",
+        "ttdPenerimaDataUrl",
+        "handedOverAtLabel",
+        "handedOverByUid",
+        "involvedUnits",
+        "involvedBidangs",
+        "involvedSeksis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -560,6 +721,10 @@
     "/meta/{metaId}": {
       "schema": { "$ref": "#/entities/SystemMeta" },
       "description": "Dokumen sentinel metadata seperti /meta/seedState untuk mencegah duplikasi muat data awal."
+    },
+    "/letterLogs/{letterId}": {
+      "schema": { "$ref": "#/entities/LetterLog" },
+      "description": "Log ekspedisi arsip surat berbasis QR dengan kode antrian otomatis, urgensi surat, dan bukti TTD digital pengajuan serta serah-terima."
     }
   }
 }

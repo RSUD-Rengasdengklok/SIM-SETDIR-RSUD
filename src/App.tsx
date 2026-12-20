@@ -25,6 +25,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  QrCode,
   Users,
   X,
 } from 'lucide-react';
@@ -37,6 +38,8 @@ import {
   DEFAULT_MASTER_UNITS,
   DirectorRoutingStatus,
   IssueCategory,
+  LetterLog,
+  LetterUrgency,
   MasterUnit,
   NavSection,
   PriorityLevel,
@@ -58,6 +61,7 @@ import {
   canModifyBackups,
   canSubmitRequest,
   filterArchivesByUser,
+  filterLetterLogsByUser,
   filterNotificationsByUser,
   filterRequestsByUser,
   getScopeBadgeLabel,
@@ -72,17 +76,21 @@ import {
 } from './firebase';
 import {
   checkFirestoreSeedState,
+  completeLetterHandoverInFirestore,
   createArchiveInFirestore,
+  createLetterLogInFirestore,
   createNotificationInFirestore,
   createRequestInFirestore,
   createUserProfileInFirestore,
   deleteArchiveInFirestore,
+  deleteLetterLogInFirestore,
   deleteMasterUnitInFirestore,
   deleteUserProfileInFirestore,
   fetchOrBootstrapUserProfile,
   markNotificationsReadInFirestore,
   seedInitialRSUDDataToFirestore,
   subscribeArchives,
+  subscribeLetterLogs,
   subscribeMasterUnits,
   subscribeNotifications,
   subscribeRequests,
@@ -99,6 +107,8 @@ import { NewRequestModal } from './components/NewRequestModal';
 import { InputRequestView } from './components/InputRequestView';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { DigitalArchiveModule } from './components/DigitalArchiveModule';
+import { LetterExpeditionModule } from './components/LetterExpeditionModule';
+import { LetterQrKioskView, QrKioskMode } from './components/LetterQrKioskView';
 import { BackupSecurityModule } from './components/BackupSecurityModule';
 import { SystemBlueprintView } from './components/SystemBlueprintView';
 import { NotificationDrawer } from './components/NotificationDrawer';
@@ -131,10 +141,27 @@ const ALL_NAV_ITEMS: {
   { id: 'input_pengajuan', label: 'Input Pengajuan', icon: ClipboardPlus },
   { id: 'analitik', label: 'Analitik Kebijakan', icon: BarChart3 },
   { id: 'arsip', label: 'Arsip Digital', icon: Archive },
+  { id: 'ekspedisi_surat', label: 'Ekspedisi Arsip Surat', icon: QrCode },
   { id: 'kelola_akun', label: 'Kelola Akun', icon: Users },
   { id: 'backup', label: 'Backup & Ekspor', icon: DatabaseBackup },
   { id: 'blueprint', label: 'Perancangan Sistem', icon: BookOpen },
 ];
+
+function parseQrKioskUrlParams(): { mode: QrKioskMode; kode: string } | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    if (mode === 'surat-masuk' || mode === 'surat-terima' || mode === 'surat-serah') {
+      return {
+        mode,
+        kode: (params.get('kode') || '').trim().toUpperCase(),
+      };
+    }
+  } catch {
+    // ignore URL parse error
+  }
+  return null;
+}
 
 const ACTIVE_UNIT_CHIPS = [
   { code: 'IGD', bg: 'bg-[#2C403D]' },
@@ -247,6 +274,12 @@ function createSnapshotRecord(
 }
 
 export default function App() {
+  // Zero-Login QR Kiosk Mode Detection (?mode=surat-masuk|surat-terima|surat-serah)
+  const [qrKioskParams, setQrKioskParams] = useState<{
+    mode: QrKioskMode;
+    kode: string;
+  } | null>(() => parseQrKioskUrlParams());
+
   // Firebase Authentication & RBAC Profile Gate
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -263,6 +296,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [requests, setRequests] = useState<UnitRequest[]>([]);
   const [archives, setArchives] = useState<ArchiveDocument[]>([]);
+  const [letterLogs, setLetterLogs] = useState<LetterLog[]>([]);
   const [notifications, setNotifications] = useState<SystemNotification[]>([]);
   const [dataReady, setDataReady] = useState(false);
   const [seedState, setSeedState] = useState<{
@@ -333,12 +367,13 @@ export default function App() {
     let active = true;
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
-      if (!fbUser) {
+      if (!fbUser || fbUser.isAnonymous) {
         setFirebaseUser(null);
         setCurrentUser(null);
         setUnregisteredUser(null);
         setRequests([]);
         setArchives([]);
+        setLetterLogs([]);
         setNotifications([]);
         setAccounts([]);
         setDataReady(false);
@@ -428,6 +463,12 @@ export default function App() {
       handleListenerError
     );
 
+    const unsubLetterLogs = subscribeLetterLogs(
+      currentUser,
+      (list) => setLetterLogs(list),
+      handleListenerError
+    );
+
     const unsubNotifications = subscribeNotifications(
       currentUser,
       (list) => setNotifications(list),
@@ -462,6 +503,7 @@ export default function App() {
       unsubMasterUnits();
       unsubRequests();
       unsubArchives();
+      unsubLetterLogs();
       unsubNotifications();
       if (unsubUsers) unsubUsers();
     };
@@ -622,6 +664,11 @@ export default function App() {
     if (!currentUser) return [];
     return filterArchivesByUser(archives, currentUser);
   }, [archives, currentUser]);
+
+  const visibleLetterLogs = useMemo(() => {
+    if (!currentUser) return [];
+    return filterLetterLogsByUser(letterLogs, currentUser);
+  }, [letterLogs, currentUser]);
 
   const visibleNotifications = useMemo(() => {
     if (!currentUser) return [];
@@ -1238,6 +1285,107 @@ export default function App() {
     }
   };
 
+  const handleCreateLetterLog = async (input: {
+    tglMasukSurat: string;
+    namaPengaju: string;
+    unitPengaju: string;
+    urgensi: LetterUrgency;
+    perihal?: string;
+    ttdPengajuDataUrl: string;
+  }): Promise<LetterLog | null> => {
+    if (!firebaseUser || !currentUser) return null;
+    try {
+      const created = await createLetterLogInFirestore(
+        input,
+        firebaseUser.uid,
+        masterUnits
+      );
+      await pushNotification({
+        title: `Surat Masuk [${created.urgensi}]: ${created.kodeAntrian}`,
+        message: `${created.namaPengaju} (${created.unitPengaju}) mengajukan surat ke Sekretaris${created.perihal ? ` — ${created.perihal}` : ''}.`,
+        targetRoles: ['SUPER_ADMIN', 'SEKRETARIS'],
+        severity:
+          created.urgensi === 'Sangat Segera'
+            ? 'urgent'
+            : created.urgensi === 'Segera'
+            ? 'warning'
+            : 'info',
+      });
+      showToast(
+        `Pengajuan surat ${created.kodeAntrian} (${created.urgensi}) tercatat & QR unik siap digunakan.`
+      );
+      return created;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return null;
+    }
+  };
+
+  const handleCompleteLetterHandover = async (
+    existingLog: LetterLog,
+    input: {
+      tglDiberikanSurat: string;
+      namaPenerima: string;
+      unitPenerima: string;
+      catatanPenyerahan?: string;
+      ttdPenerimaDataUrl: string;
+    }
+  ): Promise<LetterLog | null> => {
+    if (!firebaseUser || !currentUser) return null;
+    try {
+      const updated = await completeLetterHandoverInFirestore(
+        existingLog,
+        input,
+        firebaseUser.uid,
+        masterUnits
+      );
+      showToast(
+        `Surat ${updated.kodeAntrian} diserahkan ke ${updated.namaPenerima} (${updated.unitPenerima}) & TTD tersimpan.`
+      );
+      return updated;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return null;
+    }
+  };
+
+  const handleDeleteLetterLog = async (letterId: string) => {
+    if (
+      !currentUser ||
+      (currentUser.role !== 'SUPER_ADMIN' && currentUser.role !== 'SEKRETARIS')
+    ) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menghapus catatan surat.');
+      return;
+    }
+    try {
+      await deleteLetterLogInFirestore(letterId);
+      showToast(`Catatan ekspedisi surat ${letterId} berhasil dihapus permanen.`);
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleExitQrKiosk = () => {
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // ignore history errors
+    }
+    setQrKioskParams(null);
+  };
+
+  // Zero-Login QR Kiosk Route (?mode=surat-masuk|surat-terima|surat-serah)
+  if (qrKioskParams) {
+    return (
+      <LetterQrKioskView
+        initialMode={qrKioskParams.mode}
+        initialKode={qrKioskParams.kode}
+        masterUnits={masterUnits}
+        onExitToDashboard={handleExitQrKiosk}
+      />
+    );
+  }
+
   // Gate entire workspace behind Firebase Authentication + active RBAC profile
   if (!authReady || !currentUser) {
     return (
@@ -1643,6 +1791,17 @@ export default function App() {
                     }
                     onDeleteArchive={handleDeleteArchive}
                     onSelectRequest={(req) => setSelectedRequestId(req.id)}
+                  />
+                )}
+
+                {safeActiveNav === 'ekspedisi_surat' && (
+                  <LetterExpeditionModule
+                    letterLogs={visibleLetterLogs}
+                    currentUser={currentUser}
+                    masterUnits={masterUnits}
+                    onCreateLetter={handleCreateLetterLog}
+                    onCompleteHandover={handleCompleteLetterHandover}
+                    onDeleteLetter={handleDeleteLetterLog}
                   />
                 )}
 

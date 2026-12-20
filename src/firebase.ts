@@ -3,6 +3,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  signInAnonymously,
   signOut,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -134,9 +135,37 @@ export async function createStaffAuthAccount(
   }
 }
 
+export interface QrKioskAuthResult {
+  uid: string;
+  isAnonymous: boolean;
+  email: string | null;
+}
+
+/**
+ * Ensures an authenticated Firebase session for zero-login QR Kiosk forms.
+ * Uses the existing signed-in staff session if present, otherwise silently
+ * establishes a Firebase Anonymous Auth session in the background.
+ */
+export async function ensureQrKioskAuth(): Promise<QrKioskAuthResult> {
+  if (auth.currentUser) {
+    return {
+      uid: auth.currentUser.uid,
+      isAnonymous: auth.currentUser.isAnonymous,
+      email: auth.currentUser.email,
+    };
+  }
+  const cred = await signInAnonymously(auth);
+  return {
+    uid: cred.user.uid,
+    isAnonymous: cred.user.isAnonymous,
+    email: cred.user.email,
+  };
+}
+
 export function formatFirebaseAuthError(err: unknown): {
   message: string;
   needsEmailPasswordEnable?: boolean;
+  needsAnonymousAuthEnable?: boolean;
   needsAuthorizedDomain?: boolean;
 } {
   const code =
@@ -144,11 +173,19 @@ export function formatFirebaseAuthError(err: unknown): {
       ? String((err as { code?: unknown }).code)
       : '';
 
+  if (code === 'auth/admin-restricted-operation') {
+    return {
+      message:
+        'Akses QR tanpa login (Anonymous Authentication) belum diaktifkan di Firebase Console proyek ini.',
+      needsAnonymousAuthEnable: true,
+    };
+  }
   if (code === 'auth/operation-not-allowed') {
     return {
       message:
-        'Metode login Username/Password (Email/Password) belum diaktifkan di Firebase Console proyek ini.',
+        'Metode autentikasi ini (Email/Password atau Anonymous) belum diaktifkan di Firebase Console proyek ini.',
       needsEmailPasswordEnable: true,
+      needsAnonymousAuthEnable: true,
     };
   }
   if (code === 'auth/unauthorized-domain') {

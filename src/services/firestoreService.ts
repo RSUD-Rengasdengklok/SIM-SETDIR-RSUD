@@ -26,6 +26,10 @@ import {
   ArchiveDocument,
   AuditEntry,
   BIDANG_LIST,
+  DEFAULT_MASTER_UNITS,
+  LetterLog,
+  LetterStatus,
+  LetterUrgency,
   MasterUnit,
   normalizeOfficialBidang,
   resolveDirectorRouting,
@@ -450,6 +454,270 @@ export function subscribeMasterUnits(
       else throw formatted;
     }
   );
+}
+
+// ============================================================================
+// QR LETTER EXPEDITION (/letterLogs/{letterId})
+// ============================================================================
+const QUEUE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomToken(len: number): string {
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += QUEUE_ALPHABET[Math.floor(Math.random() * QUEUE_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function generateLetterQueueCode(): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `SRT-${yy}${mm}${dd}-${randomToken(4)}`;
+}
+
+function nowDateTimeLabel(): string {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+function uniqueBoundedPair(first: string, second?: string): string[] {
+  const cleanFirst = clampStr(first, 120, 'Unit RSUD');
+  if (!second || !second.trim() || second.trim() === cleanFirst) {
+    return [cleanFirst];
+  }
+  return [cleanFirst, clampStr(second, 120)];
+}
+
+function mapDocToLetterLog(docId: string, data: Record<string, unknown>): LetterLog {
+  const rawUrgensi = String(data.urgensi || 'Biasa');
+  const urgensi: LetterUrgency =
+    rawUrgensi === 'Sangat Segera' || rawUrgensi === 'Segera' ? rawUrgensi : 'Biasa';
+  const status: LetterStatus =
+    data.status === 'DISERAHKAN_KE_UNIT'
+      ? 'DISERAHKAN_KE_UNIT'
+      : 'DIAJUKAN_KE_SEKRETARIS';
+
+  return {
+    id: String(data.id || docId),
+    kodeAntrian: String(data.kodeAntrian || docId),
+    handoverToken: String(data.handoverToken || ''),
+    urgensi,
+    status,
+    createdByUid: String(data.createdByUid || ''),
+    tglMasukSurat: String(data.tglMasukSurat || ''),
+    namaPengaju: String(data.namaPengaju || '-'),
+    unitPengaju: String(data.unitPengaju || '-'),
+    bidangPengaju: String(data.bidangPengaju || BIDANG_LIST[0]),
+    seksiPengaju: String(data.seksiPengaju || ''),
+    perihal: String(data.perihal || ''),
+    ttdPengajuDataUrl: String(data.ttdPengajuDataUrl || ''),
+    submittedAtLabel: String(data.submittedAtLabel || ''),
+    tglDiberikanSurat: String(data.tglDiberikanSurat || ''),
+    namaPenerima: String(data.namaPenerima || ''),
+    unitPenerima: String(data.unitPenerima || ''),
+    bidangPenerima: String(data.bidangPenerima || ''),
+    seksiPenerima: String(data.seksiPenerima || ''),
+    catatanPenyerahan: String(data.catatanPenyerahan || ''),
+    ttdPenerimaDataUrl: String(data.ttdPenerimaDataUrl || ''),
+    handedOverAtLabel: String(data.handedOverAtLabel || ''),
+    handedOverByUid: String(data.handedOverByUid || ''),
+    involvedUnits: Array.isArray(data.involvedUnits)
+      ? (data.involvedUnits as string[])
+      : [String(data.unitPengaju || '')].filter(Boolean),
+    involvedBidangs: Array.isArray(data.involvedBidangs)
+      ? (data.involvedBidangs as string[])
+      : [String(data.bidangPengaju || BIDANG_LIST[0])].filter(Boolean),
+    involvedSeksis: Array.isArray(data.involvedSeksis)
+      ? (data.involvedSeksis as string[])
+      : [String(data.seksiPengaju || '')].filter(Boolean),
+  };
+}
+
+export function subscribeLetterLogs(
+  user: UserAccount,
+  onData: (logs: LetterLog[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const role = normalizeRoleKey(user.role);
+  const col = collection(db, 'letterLogs');
+
+  let q;
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+    q = query(col, limit(100));
+  } else if (role === 'KABID' && user.bidangScope !== 'ALL') {
+    q = query(col, where('involvedBidangs', 'array-contains', user.bidangScope), limit(100));
+  } else if (role === 'KASI' && user.seksiScope && user.seksiScope !== 'ALL') {
+    q = query(col, where('involvedSeksis', 'array-contains', user.seksiScope), limit(100));
+  } else if (role === 'UNIT' && user.unitScope !== 'ALL') {
+    q = query(col, where('involvedUnits', 'array-contains', user.unitScope), limit(100));
+  } else {
+    q = query(col, limit(100));
+  }
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapDocToLetterLog(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => {
+          const dateCmp = b.tglMasukSurat.localeCompare(a.tglMasukSurat);
+          if (dateCmp !== 0) return dateCmp;
+          return b.submittedAtLabel.localeCompare(a.submittedAtLabel) || b.id.localeCompare(a.id);
+        });
+      onData(list);
+    },
+    (err) => {
+      const formatted = buildFirestoreError(err, OperationType.LIST, 'letterLogs');
+      if (onError) onError(formatted);
+      else throw formatted;
+    }
+  );
+}
+
+export async function getLetterLogById(letterId: string): Promise<LetterLog | null> {
+  const docId = sanitizeId(letterId.toUpperCase());
+  const path = `letterLogs/${docId}`;
+  try {
+    const snap = await getDoc(doc(db, 'letterLogs', docId));
+    if (!snap.exists()) return null;
+    return mapDocToLetterLog(snap.id, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function createLetterLogInFirestore(
+  input: {
+    tglMasukSurat: string;
+    namaPengaju: string;
+    unitPengaju: string;
+    urgensi: LetterUrgency;
+    perihal?: string;
+    ttdPengajuDataUrl: string;
+  },
+  actorUid: string,
+  masterUnits: MasterUnit[] = DEFAULT_MASTER_UNITS
+): Promise<LetterLog> {
+  const docId = sanitizeId(generateLetterQueueCode());
+  const handoverToken = randomToken(10);
+  const path = `letterLogs/${docId}`;
+  const cleanUnit = clampStr(input.unitPengaju, 120, 'Unit RSUD');
+  const mapped = resolveUnitMapping(cleanUnit, masterUnits);
+  const bidangPengaju = BIDANG_LIST.includes(mapped.bidang)
+    ? mapped.bidang
+    : BIDANG_LIST[0];
+  const seksiPengaju = clampStr(mapped.seksi, 120, 'Seksi Pelayanan Medik dan Penunjang Medik');
+  const submittedAtLabel = nowDateTimeLabel();
+
+  const payload = {
+    id: docId,
+    kodeAntrian: docId,
+    handoverToken,
+    urgensi: input.urgensi,
+    status: 'DIAJUKAN_KE_SEKRETARIS' as LetterStatus,
+    createdByUid: sanitizeId(actorUid),
+    tglMasukSurat: clampStr(input.tglMasukSurat, 20),
+    namaPengaju: clampStr(input.namaPengaju, 120),
+    unitPengaju: cleanUnit,
+    bidangPengaju,
+    seksiPengaju,
+    perihal: clampStr(input.perihal || '', 300),
+    ttdPengajuDataUrl: input.ttdPengajuDataUrl.slice(0, 45000),
+    submittedAtLabel,
+    tglDiberikanSurat: '',
+    namaPenerima: '',
+    unitPenerima: '',
+    bidangPenerima: '',
+    seksiPenerima: '',
+    catatanPenyerahan: '',
+    ttdPenerimaDataUrl: '',
+    handedOverAtLabel: '',
+    handedOverByUid: '',
+    involvedUnits: [cleanUnit],
+    involvedBidangs: [bidangPengaju],
+    involvedSeksis: [seksiPengaju],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'letterLogs', docId), payload);
+    return mapDocToLetterLog(docId, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function completeLetterHandoverInFirestore(
+  existingLog: LetterLog,
+  input: {
+    tglDiberikanSurat: string;
+    namaPenerima: string;
+    unitPenerima: string;
+    catatanPenyerahan?: string;
+    ttdPenerimaDataUrl: string;
+  },
+  actorUid: string,
+  masterUnits: MasterUnit[] = DEFAULT_MASTER_UNITS
+): Promise<LetterLog> {
+  const docId = sanitizeId(existingLog.id);
+  const path = `letterLogs/${docId}`;
+  const cleanUnitPenerima = clampStr(input.unitPenerima, 120, 'Unit RSUD');
+  const mapped = resolveUnitMapping(cleanUnitPenerima, masterUnits);
+  const bidangPenerima = BIDANG_LIST.includes(mapped.bidang)
+    ? mapped.bidang
+    : BIDANG_LIST[0];
+  const seksiPenerima = clampStr(mapped.seksi, 120, 'Seksi Pelayanan Medik dan Penunjang Medik');
+  const handedOverAtLabel = nowDateTimeLabel();
+
+  const involvedUnits = uniqueBoundedPair(existingLog.unitPengaju, cleanUnitPenerima);
+  const involvedBidangs = uniqueBoundedPair(existingLog.bidangPengaju, bidangPenerima);
+  const involvedSeksis = uniqueBoundedPair(existingLog.seksiPengaju, seksiPenerima);
+
+  const updatePatch = {
+    status: 'DISERAHKAN_KE_UNIT' as LetterStatus,
+    tglDiberikanSurat: clampStr(input.tglDiberikanSurat, 20),
+    namaPenerima: clampStr(input.namaPenerima, 120),
+    unitPenerima: cleanUnitPenerima,
+    bidangPenerima,
+    seksiPenerima,
+    catatanPenyerahan: clampStr(input.catatanPenyerahan || '', 500),
+    ttdPenerimaDataUrl: input.ttdPenerimaDataUrl.slice(0, 45000),
+    handedOverAtLabel,
+    handedOverByUid: sanitizeId(actorUid),
+    involvedUnits,
+    involvedBidangs,
+    involvedSeksis,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'letterLogs', docId), updatePatch);
+    return {
+      ...existingLog,
+      ...updatePatch,
+      status: 'DISERAHKAN_KE_UNIT',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteLetterLogInFirestore(letterId: string): Promise<void> {
+  const docId = sanitizeId(letterId);
+  const path = `letterLogs/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'letterLogs', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 // ============================================================================
