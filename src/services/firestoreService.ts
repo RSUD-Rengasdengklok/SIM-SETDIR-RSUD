@@ -294,16 +294,15 @@ export function subscribeRequests(
   const col = collection(db, 'requests');
 
   let q;
-  if (
-    role === 'SUPER_ADMIN' ||
-    role === 'SEKRETARIS' ||
-    role === 'DIREKTUR' ||
-    role === 'STAF_MANAJEMEN'
-  ) {
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
     q = query(col, limit(100));
   } else if (role === 'KABID' && user.bidangScope !== 'ALL') {
     q = query(col, where('bidang', '==', user.bidangScope), limit(100));
-  } else if (role === 'KASI' && user.seksiScope && user.seksiScope !== 'ALL') {
+  } else if (
+    (role === 'KASI' || role === 'STAF_MANAJEMEN') &&
+    user.seksiScope &&
+    user.seksiScope !== 'ALL'
+  ) {
     q = query(col, where('seksi', '==', user.seksiScope), limit(100));
   } else if ((role === 'UNIT' || role === 'STAF_UNIT') && user.unitScope !== 'ALL') {
     q = query(col, where('instalasi', '==', user.unitScope), limit(100));
@@ -559,16 +558,15 @@ export function subscribeLetterLogs(
   const col = collection(db, 'letterLogs');
 
   let q;
-  if (
-    role === 'SUPER_ADMIN' ||
-    role === 'SEKRETARIS' ||
-    role === 'DIREKTUR' ||
-    role === 'STAF_MANAJEMEN'
-  ) {
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
     q = query(col, limit(100));
   } else if (role === 'KABID' && user.bidangScope !== 'ALL') {
     q = query(col, where('involvedBidangs', 'array-contains', user.bidangScope), limit(100));
-  } else if (role === 'KASI' && user.seksiScope && user.seksiScope !== 'ALL') {
+  } else if (
+    (role === 'KASI' || role === 'STAF_MANAJEMEN') &&
+    user.seksiScope &&
+    user.seksiScope !== 'ALL'
+  ) {
     q = query(col, where('involvedSeksis', 'array-contains', user.seksiScope), limit(100));
   } else if ((role === 'UNIT' || role === 'STAF_UNIT') && user.unitScope !== 'ALL') {
     q = query(col, where('involvedUnits', 'array-contains', user.unitScope), limit(100));

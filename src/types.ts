@@ -280,6 +280,17 @@ export function getBidangBySeksi(seksi: string): string {
   return BIDANG_LIST[0];
 }
 
+export function getManagementStaffTitle(seksiScope?: string): string {
+  const clean = (seksiScope || '').trim();
+  if (!clean || clean === 'ALL') {
+    return 'Staf Manajemen Lintas RSUD';
+  }
+  const stripped = clean
+    .replace(/^Seksi\s+/i, '')
+    .replace(/^Sub\s+Bagian\s+/i, '');
+  return `Staf ${stripped}`;
+}
+
 export const DEFAULT_MASTER_UNITS: MasterUnit[] = [
   // 1. Bidang Pelayanan Kesehatan -> Seksi Pelayanan Medik dan Penunjang Medik
   {
@@ -620,12 +631,12 @@ export const ROLES: RoleDefinition[] = [
   },
   {
     id: 'STAF_MANAJEMEN',
-    label: 'Staf Manajemen RSUD',
+    label: 'Staf Manajemen (Seksi / Subbag)',
     shortLabel: 'Staf Manajemen',
-    officerName: 'Staf Manajemen / Administrasi RSUD',
-    title: 'Pemantau Lintas RSUD & Ekspedisi Surat',
+    officerName: 'Staf Seksi / Sub Bagian RSUD',
+    title: 'Staf Manajemen Seksi/Subbag & Ekspedisi Surat',
     scopeDescription:
-      'Memantau seluruh pengajuan unit RSUD dan analitik kebijakan (baca saja), membaca arsip Umum RS & Internal Bidang, serta mencatat/memantau Ekspedisi Arsip Surat.',
+      'Dibatasi per Seksi/Sub Bagian penempatan (Pelayanan Medik, Pelayanan Non Medik, Keperawatan, Sarpras, SDM, Umum, Perencanaan, Keuangan) atau Lintas RSUD: mode baca saja pengajuan & analitik, Arsip Umum RS & Internal Bidang, serta Ekspedisi Surat.',
   },
   {
     id: 'STAF_UNIT',

@@ -469,7 +469,7 @@ export const RequestDetailDrawer: React.FC<RequestDetailDrawerProps> = ({
                   </>
                 ) : effectiveRole === 'STAF_MANAJEMEN' ? (
                   <>
-                    Pada akun <strong>Staf Manajemen RSUD</strong>, Anda berada dalam mode pemantauan lintas seluruh unit RSUD (baca saja) untuk memantau progres validasi dan disposisi. Pengisian validasi hanya dapat dilakukan oleh Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
+                    Pada akun <strong>Staf Manajemen</strong>, Anda berada dalam mode pemantauan (baca saja) sesuai lingkup Seksi / Sub Bagian penempatan Anda untuk melihat progres analisis Kasi, validasi Kabid, dan disposisi Direktur. Pengisian validasi hanya dapat dilakukan oleh Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
                   </>
                 ) : (
                   <>

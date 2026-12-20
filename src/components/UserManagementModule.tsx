@@ -18,11 +18,14 @@ import {
 } from 'lucide-react';
 import {
   BIDANG_LIST,
+  getBidangBySeksi,
+  getManagementStaffTitle,
   getSeksiByBidang,
   MasterUnit,
   ORG_STRUCTURE,
   resolveUnitMapping,
   ROLES,
+  SEKSI_LIST,
   UserAccount,
   UserRole,
 } from '../types';
@@ -107,6 +110,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [customUnitScope, setCustomUnitScope] = useState('');
   const [bidangScope, setBidangScope] = useState(BIDANG_LIST[0]);
   const [seksiScope, setSeksiScope] = useState(getSeksiByBidang(BIDANG_LIST[0])[0]);
+  const [mgmtSeksiScope, setMgmtSeksiScope] = useState<string>(SEKSI_LIST[0]);
   const [addActive, setAddActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [needsEmailPassGuide, setNeedsEmailPassGuide] = useState(false);
@@ -127,8 +131,24 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [editCustomUnit, setEditCustomUnit] = useState('');
   const [editBidang, setEditBidang] = useState(BIDANG_LIST[0]);
   const [editSeksi, setEditSeksi] = useState(getSeksiByBidang(BIDANG_LIST[0])[0]);
+  const [editMgmtSeksiScope, setEditMgmtSeksiScope] = useState<string>(SEKSI_LIST[0]);
   const [editActive, setEditActive] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
+
+  const isAutoSuggestedJabatan = (currentVal: string): boolean => {
+    const trimmed = currentVal.trim();
+    if (!trimmed) return true;
+    const baseDefaults = [
+      'Kepala Instalasi / Ruangan',
+      'Staf Unit / Instalasi',
+      'Staf Manajemen RSUD',
+      'Staf Manajemen Lintas RSUD',
+      'Kepala Seksi / Kasubbag',
+      'Kepala Bidang / Bagian',
+    ];
+    if (baseDefaults.includes(trimmed)) return true;
+    return SEKSI_LIST.some((s) => getManagementStaffTitle(s) === trimmed);
+  };
 
   // Delete account confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<UserAccount | null>(null);
@@ -267,6 +287,15 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         finalBidang = mapped.bidang;
         finalSeksi = mapped.seksi;
       }
+    } else if (role === 'STAF_MANAJEMEN') {
+      finalUnit = 'ALL';
+      if (mgmtSeksiScope === 'ALL') {
+        finalBidang = 'ALL';
+        finalSeksi = 'ALL';
+      } else {
+        finalBidang = getBidangBySeksi(mgmtSeksiScope);
+        finalSeksi = mgmtSeksiScope;
+      }
     } else if (role === 'KASI') {
       finalUnit = 'ALL';
       finalBidang = bidangScope;
@@ -373,6 +402,17 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         ? resolveUnitMapping(acc.unitScope, masterUnits).seksi
         : validSeksiForBidang[0];
     setEditSeksi(initialSeksi);
+    if (acc.role === 'STAF_MANAJEMEN') {
+      setEditMgmtSeksiScope(
+        acc.seksiScope &&
+          acc.seksiScope !== 'ALL' &&
+          SEKSI_LIST.includes(acc.seksiScope)
+          ? acc.seksiScope
+          : 'ALL'
+      );
+    } else {
+      setEditMgmtSeksiScope(initialSeksi);
+    }
 
     setEditActive(acc.active);
     setEditError(null);
@@ -454,6 +494,15 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         const mapped = resolveUnitMapping(editUnit, masterUnits);
         finalBidang = mapped.bidang;
         finalSeksi = mapped.seksi;
+      }
+    } else if (editRole === 'STAF_MANAJEMEN') {
+      finalUnit = 'ALL';
+      if (editMgmtSeksiScope === 'ALL') {
+        finalBidang = 'ALL';
+        finalSeksi = 'ALL';
+      } else {
+        finalBidang = getBidangBySeksi(editMgmtSeksiScope);
+        finalSeksi = editMgmtSeksiScope;
       }
     } else if (editRole === 'KASI') {
       finalUnit = 'ALL';
@@ -856,11 +905,25 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                             </div>
                           ) : acc.role === 'STAF_MANAJEMEN' ? (
                             <div className="text-[11px] text-[#516663] mt-0.5 space-y-0.5">
-                              <div className="font-semibold text-[#1E2F2D]">
-                                Seluruh RSUD · Mode Pantau (Baca Saja)
+                              <div>
+                                <span className="font-semibold text-[#1E2F2D]">
+                                  {getManagementStaffTitle(acc.seksiScope)}
+                                </span>
+                                <span className="text-[#B5871B] font-semibold">
+                                  {' '}
+                                  · Mode Pantau
+                                </span>
                               </div>
                               <div className="text-[#7B8E8B]">
-                                Arsip Umum RS &amp; Internal Bidang · Ekspedisi Arsip Surat
+                                {acc.seksiScope && acc.seksiScope !== 'ALL' ? (
+                                  <>
+                                    {acc.seksiScope} · {acc.bidangScope}
+                                  </>
+                                ) : (
+                                  <>
+                                    Lintas RSUD · Arsip Umum &amp; Internal Bidang · Ekspedisi Surat
+                                  </>
+                                )}
                               </div>
                             </div>
                           ) : acc.role === 'KASI' ? (
@@ -1279,16 +1342,10 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                         setBidangScope(m.bidang);
                         setSeksiScope(m.seksi);
                       }
-                      const autoDefaultTitles = [
-                        'Kepala Instalasi / Ruangan',
-                        'Staf Unit / Instalasi',
-                        'Staf Manajemen RSUD',
-                        'Kepala Seksi / Kasubbag',
-                        'Kepala Bidang / Bagian',
-                      ];
-                      if (!jabatan.trim() || autoDefaultTitles.includes(jabatan.trim())) {
+                      if (isAutoSuggestedJabatan(jabatan)) {
                         if (nextRole === 'STAF_UNIT') setJabatan('Staf Unit / Instalasi');
-                        else if (nextRole === 'STAF_MANAJEMEN') setJabatan('Staf Manajemen RSUD');
+                        else if (nextRole === 'STAF_MANAJEMEN')
+                          setJabatan(getManagementStaffTitle(mgmtSeksiScope));
                         else if (nextRole === 'UNIT') setJabatan('Kepala Instalasi / Ruangan');
                         else if (nextRole === 'KASI') setJabatan('Kepala Seksi / Kasubbag');
                         else if (nextRole === 'KABID') setJabatan('Kepala Bidang / Bagian');
@@ -1423,11 +1480,59 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               )}
 
               {role === 'STAF_MANAJEMEN' && (
-                <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl text-xs text-[#516663] leading-relaxed">
-                  <div className="font-semibold text-[#1E2F2D] mb-1">
-                    Lingkup Otomatis: Seluruh RSUD (Mode Pantau &amp; Ekspedisi Surat)
+                <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                      Penempatan Staf Manajemen (Seksi / Sub Bagian) *
+                    </label>
+                    <select
+                      value={mgmtSeksiScope}
+                      onChange={(e) => {
+                        const nextSeksi = e.target.value;
+                        setMgmtSeksiScope(nextSeksi);
+                        if (isAutoSuggestedJabatan(jabatan)) {
+                          setJabatan(getManagementStaffTitle(nextSeksi));
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                    >
+                      <optgroup label="Cakupan Lintas RSUD">
+                        <option value="ALL">
+                          Staf Manajemen Lintas RSUD — (Seluruh Bidang &amp; Seksi)
+                        </option>
+                      </optgroup>
+                      {BIDANG_LIST.map((b) => (
+                        <optgroup key={b} label={b}>
+                          {getSeksiByBidang(b).map((s) => (
+                            <option key={s} value={s}>
+                              {getManagementStaffTitle(s)} — ({s})
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
                   </div>
-                  Akun <strong>Staf Manajemen</strong> dapat memantau seluruh data pengajuan &amp; analitik kebijakan RSUD (baca saja), membaca/mengunduh Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta mencatat dan memantau Ekspedisi Arsip Surat.
+                  <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
+                    <span>Lingkup data aktif:</span>
+                    {mgmtSeksiScope === 'ALL' ? (
+                      <span className="font-semibold text-[#1E2F2D]">
+                        Seluruh RSUD (Lintas 3 Bidang &amp; 8 Seksi)
+                      </span>
+                    ) : (
+                      <>
+                        <span className="font-semibold text-[#3D5552]">
+                          {mgmtSeksiScope}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-[#1E2F2D]">
+                          {getBidangBySeksi(mgmtSeksiScope)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC] leading-relaxed">
+                    Hak akses <strong>{getManagementStaffTitle(mgmtSeksiScope)}</strong>: memantau pengajuan &amp; analitik sesuai lingkup di atas (baca saja), membaca/mengunduh Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta mencatat dan memantau Ekspedisi Arsip Surat.
+                  </div>
                 </div>
               )}
 
@@ -1736,11 +1841,59 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               )}
 
               {editRole === 'STAF_MANAJEMEN' && (
-                <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl text-xs text-[#516663] leading-relaxed">
-                  <div className="font-semibold text-[#1E2F2D] mb-1">
-                    Lingkup Otomatis: Seluruh RSUD (Mode Pantau &amp; Ekspedisi Surat)
+                <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                      Penempatan Staf Manajemen (Seksi / Sub Bagian) *
+                    </label>
+                    <select
+                      value={editMgmtSeksiScope}
+                      onChange={(e) => {
+                        const nextSeksi = e.target.value;
+                        setEditMgmtSeksiScope(nextSeksi);
+                        if (isAutoSuggestedJabatan(editJabatan)) {
+                          setEditJabatan(getManagementStaffTitle(nextSeksi));
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                    >
+                      <optgroup label="Cakupan Lintas RSUD">
+                        <option value="ALL">
+                          Staf Manajemen Lintas RSUD — (Seluruh Bidang &amp; Seksi)
+                        </option>
+                      </optgroup>
+                      {BIDANG_LIST.map((b) => (
+                        <optgroup key={b} label={b}>
+                          {getSeksiByBidang(b).map((s) => (
+                            <option key={s} value={s}>
+                              {getManagementStaffTitle(s)} — ({s})
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
                   </div>
-                  Memantau seluruh pengajuan &amp; analitik RSUD (baca saja), Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta Ekspedisi Arsip Surat.
+                  <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
+                    <span>Lingkup data aktif:</span>
+                    {editMgmtSeksiScope === 'ALL' ? (
+                      <span className="font-semibold text-[#1E2F2D]">
+                        Seluruh RSUD (Lintas 3 Bidang &amp; 8 Seksi)
+                      </span>
+                    ) : (
+                      <>
+                        <span className="font-semibold text-[#3D5552]">
+                          {editMgmtSeksiScope}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-[#1E2F2D]">
+                          {getBidangBySeksi(editMgmtSeksiScope)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC] leading-relaxed">
+                    Mode baca saja pengajuan &amp; analitik sesuai lingkup di atas, Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta Ekspedisi Arsip Surat.
+                  </div>
                 </div>
               )}
 

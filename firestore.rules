@@ -417,17 +417,15 @@ service cloud.firestore {
     // =========================================================================
     function canReadRequestData(reqData) {
       return isExecutive() ||
-        hasRole('STAF_MANAJEMEN') ||
         (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || reqData.bidang == currentUserDoc().bidangScope)) ||
-        (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || reqData.seksi == currentUserDoc().seksiScope)) ||
+        ((hasRole('KASI') || hasRole('STAF_MANAJEMEN')) && (currentUserDoc().seksiScope == 'ALL' || reqData.seksi == currentUserDoc().seksiScope)) ||
         ((hasRole('UNIT') || hasRole('STAF_UNIT')) && (currentUserDoc().unitScope == 'ALL' || reqData.instalasi == currentUserDoc().unitScope));
     }
 
     function canReadLetterLog(letterData) {
       return isExecutive() ||
-        hasRole('STAF_MANAJEMEN') ||
         (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || currentUserDoc().bidangScope in letterData.involvedBidangs)) ||
-        (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || currentUserDoc().seksiScope in letterData.involvedSeksis)) ||
+        ((hasRole('KASI') || hasRole('STAF_MANAJEMEN')) && (currentUserDoc().seksiScope == 'ALL' || currentUserDoc().seksiScope in letterData.involvedSeksis)) ||
         ((hasRole('UNIT') || hasRole('STAF_UNIT')) && (currentUserDoc().unitScope == 'ALL' || currentUserDoc().unitScope in letterData.involvedUnits));
     }
 

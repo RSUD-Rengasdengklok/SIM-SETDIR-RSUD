@@ -2,6 +2,8 @@ import {
   ArchiveDocument,
   BIDANG_LIST,
   DEFAULT_MASTER_UNITS,
+  getBidangBySeksi,
+  getManagementStaffTitle,
   getSeksiByBidang,
   LetterLog,
   MasterUnit,
@@ -128,12 +130,7 @@ export function filterRequestsByUser(
   masterUnits: MasterUnit[] = DEFAULT_MASTER_UNITS
 ): UnitRequest[] {
   const role = normalizeRoleKey(user.role);
-  if (
-    role === 'SUPER_ADMIN' ||
-    role === 'SEKRETARIS' ||
-    role === 'DIREKTUR' ||
-    role === 'STAF_MANAJEMEN'
-  ) {
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
     return requests;
   }
   if (role === 'UNIT' || role === 'STAF_UNIT') {
@@ -146,8 +143,8 @@ export function filterRequestsByUser(
         scope.includes(r.instalasi.toLowerCase())
     );
   }
-  if (role === 'KASI') {
-    // Kasi / Kasubbag is scoped per Seksi / Sub Bagian
+  if (role === 'KASI' || role === 'STAF_MANAJEMEN') {
+    // Kasi / Kasubbag & Staf Manajemen are scoped per Seksi / Sub Bagian (or ALL for Lintas RSUD)
     if (user.seksiScope && user.seksiScope !== 'ALL') {
       const targetSeksi = user.seksiScope.toLowerCase();
       return requests.filter((r) => {
@@ -204,12 +201,7 @@ export function filterLetterLogsByUser(
   user: UserAccount
 ): LetterLog[] {
   const role = normalizeRoleKey(user.role);
-  if (
-    role === 'SUPER_ADMIN' ||
-    role === 'SEKRETARIS' ||
-    role === 'DIREKTUR' ||
-    role === 'STAF_MANAJEMEN'
-  ) {
+  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
     return logs;
   }
   if (role === 'UNIT' || role === 'STAF_UNIT') {
@@ -219,7 +211,7 @@ export function filterLetterLogsByUser(
       l.involvedUnits.some((u) => u.toLowerCase() === scope)
     );
   }
-  if (role === 'KASI') {
+  if (role === 'KASI' || role === 'STAF_MANAJEMEN') {
     if (user.seksiScope && user.seksiScope !== 'ALL') {
       const targetSeksi = user.seksiScope.toLowerCase();
       return logs.filter((l) =>
@@ -259,7 +251,10 @@ export function getScopeBadgeLabel(user: UserAccount): string {
     return 'Seluruh RSUD (3 Bidang/Bagian & 8 Seksi/Subbag)';
   }
   if (role === 'STAF_MANAJEMEN') {
-    return 'Seluruh RSUD · Mode Pantau & Ekspedisi Surat';
+    if (user.seksiScope && user.seksiScope !== 'ALL') {
+      return `${getManagementStaffTitle(user.seksiScope)} · Mode Pantau`;
+    }
+    return 'Lintas RSUD · Mode Pantau & Ekspedisi Surat';
   }
   if (role === 'STAF_UNIT') {
     const unitLabel = user.unitScope === 'ALL' ? 'Semua Unit' : user.unitScope;
@@ -283,12 +278,26 @@ export function migrateAccountsToOfficialStructure(
 ): UserAccount[] {
   return accounts.map((acc) => {
     const role = normalizeRoleKey(acc.role);
-    if (
-      role === 'SUPER_ADMIN' ||
-      role === 'SEKRETARIS' ||
-      role === 'DIREKTUR' ||
-      role === 'STAF_MANAJEMEN'
-    ) {
+    if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+      return {
+        ...acc,
+        role,
+        unitScope: 'ALL',
+        bidangScope: 'ALL',
+        seksiScope: 'ALL',
+      };
+    }
+    if (role === 'STAF_MANAJEMEN') {
+      const currentSeksi = acc.seksiScope || 'ALL';
+      if (currentSeksi !== 'ALL' && SEKSI_LIST.includes(currentSeksi)) {
+        return {
+          ...acc,
+          role,
+          unitScope: 'ALL',
+          bidangScope: getBidangBySeksi(currentSeksi),
+          seksiScope: currentSeksi,
+        };
+      }
       return {
         ...acc,
         role,
