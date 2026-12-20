@@ -269,7 +269,10 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
           ) : (
             filteredArchives.map((doc) => {
               const restrictedForUnit =
-                activeRole === 'UNIT' && doc.tingkatAkses === 'Terbatas Direksi';
+                (activeRole === 'UNIT' ||
+                  activeRole === 'STAF_MANAJEMEN' ||
+                  activeRole === 'STAF_UNIT') &&
+                doc.tingkatAkses === 'Terbatas Direksi';
               return (
                 <div
                   key={doc.id}

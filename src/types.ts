@@ -1,6 +1,8 @@
 export type UserRole =
   | 'SUPER_ADMIN'
   | 'UNIT'
+  | 'STAF_UNIT'
+  | 'STAF_MANAJEMEN'
   | 'KASI'
   | 'KABID'
   | 'SEKRETARIS'
@@ -615,6 +617,24 @@ export const ROLES: RoleDefinition[] = [
     title: 'Pelapor Kebutuhan Lapangan',
     scopeDescription:
       'Mengajukan kendala dan kebutuhan instalasinya sendiri (otomatis terpetakan ke Seksi/Subbag & Bidang/Bagian induknya) serta memantau progres validasi.',
+  },
+  {
+    id: 'STAF_MANAJEMEN',
+    label: 'Staf Manajemen RSUD',
+    shortLabel: 'Staf Manajemen',
+    officerName: 'Staf Manajemen / Administrasi RSUD',
+    title: 'Pemantau Lintas RSUD & Ekspedisi Surat',
+    scopeDescription:
+      'Memantau seluruh pengajuan unit RSUD dan analitik kebijakan (baca saja), membaca arsip Umum RS & Internal Bidang, serta mencatat/memantau Ekspedisi Arsip Surat.',
+  },
+  {
+    id: 'STAF_UNIT',
+    label: 'Staf Unit / Instalasi',
+    shortLabel: 'Staf Unit',
+    officerName: 'Staf Pelaksana Unit / Instalasi',
+    title: 'Pemantau Data Unit & Ekspedisi Surat',
+    scopeDescription:
+      'Dibatasi pada 1 Unit/Instalasi: hanya memantau progres pengajuan unitnya sendiri (baca saja) serta mencatat dan memantau Ekspedisi Arsip Surat unit terkait.',
   },
 ];
 

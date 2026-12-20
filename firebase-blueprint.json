@@ -37,7 +37,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["SUPER_ADMIN", "SEKRETARIS", "DIREKTUR", "KABID", "KASI", "UNIT"]
+          "enum": ["SUPER_ADMIN", "SEKRETARIS", "DIREKTUR", "KABID", "KASI", "UNIT", "STAF_MANAJEMEN", "STAF_UNIT"]
         },
         "unitScope": {
           "type": "string",
@@ -293,7 +293,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["SUPER_ADMIN", "SEKRETARIS", "DIREKTUR", "KABID", "KASI", "UNIT"]
+          "enum": ["SUPER_ADMIN", "SEKRETARIS", "DIREKTUR", "KABID", "KASI", "UNIT", "STAF_MANAJEMEN", "STAF_UNIT"]
         },
         "action": {
           "type": "string",
@@ -439,7 +439,7 @@
         },
         "targetRoles": {
           "type": "array",
-          "description": "Maksimal 6 peran penerima notifikasi"
+          "description": "Maksimal 8 peran penerima notifikasi"
         },
         "severity": {
           "type": "string",

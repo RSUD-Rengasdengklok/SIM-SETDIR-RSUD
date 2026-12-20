@@ -459,9 +459,23 @@ export const RequestDetailDrawer: React.FC<RequestDetailDrawerProps> = ({
               </div>
             )}
 
-            {effectiveRole === 'UNIT' ? (
+            {effectiveRole === 'UNIT' ||
+            effectiveRole === 'STAF_UNIT' ||
+            effectiveRole === 'STAF_MANAJEMEN' ? (
               <div className="text-xs text-[#516663] bg-[#F7FAF9] rounded-xl p-3.5 leading-relaxed">
-                Pada akun <strong>Kepala Unit / Instalasi</strong>, Anda dapat memantau status analisis Kasi, validasi Kabid, dan disposisi Direktur secara transparan. Proses validasi selanjutnya hanya dapat diisi oleh akun Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
+                {effectiveRole === 'STAF_UNIT' ? (
+                  <>
+                    Pada akun <strong>Staf Unit / Instalasi</strong>, Anda berada dalam mode pemantauan (baca saja) untuk melihat progres analisis Kasi, validasi Kabid, hingga disposisi Direktur atas pengajuan unit Anda. Pengisian validasi hanya dapat dilakukan oleh Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
+                  </>
+                ) : effectiveRole === 'STAF_MANAJEMEN' ? (
+                  <>
+                    Pada akun <strong>Staf Manajemen RSUD</strong>, Anda berada dalam mode pemantauan lintas seluruh unit RSUD (baca saja) untuk memantau progres validasi dan disposisi. Pengisian validasi hanya dapat dilakukan oleh Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
+                  </>
+                ) : (
+                  <>
+                    Pada akun <strong>Kepala Unit / Instalasi</strong>, Anda dapat memantau status analisis Kasi, validasi Kabid, dan disposisi Direktur secara transparan. Proses validasi selanjutnya hanya dapat diisi oleh akun Kasi, Kabid, Sekretaris, Direktur, atau Super Admin.
+                  </>
+                )}
               </div>
             ) : effectiveRole === 'DIREKTUR' &&
               isDirectorInfoOnly &&

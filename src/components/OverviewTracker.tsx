@@ -39,6 +39,7 @@ import {
   MedicalMonitorIllustration,
   TopographicWaveBg,
 } from './MedicalIllustrations';
+import { canSubmitRequest } from '../utils/rbac';
 
 interface OverviewTrackerProps {
   requests: UnitRequest[];
@@ -803,13 +804,15 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
               >
                 Tampilkan Semua Data
               </button>
-              <button
-                type="button"
-                onClick={onOpenNewModal}
-                className="px-4 py-2 text-xs font-semibold bg-[#3D5552] text-white rounded-xl hover:bg-[#2E423F] cursor-pointer"
-              >
-                Buat Pengajuan Baru
-              </button>
+              {canSubmitRequest(activeRole) && (
+                <button
+                  type="button"
+                  onClick={onOpenNewModal}
+                  className="px-4 py-2 text-xs font-semibold bg-[#3D5552] text-white rounded-xl hover:bg-[#2E423F] cursor-pointer"
+                >
+                  Buat Pengajuan Baru
+                </button>
+              )}
             </div>
           </div>
         ) : (

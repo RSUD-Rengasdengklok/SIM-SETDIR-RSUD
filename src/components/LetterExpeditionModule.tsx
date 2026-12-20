@@ -101,7 +101,8 @@ export const LetterExpeditionModule: React.FC<LetterExpeditionModuleProps> = ({
 
   // Create Letter Form State
   const defaultUnitName =
-    currentUser.role === 'UNIT' && currentUser.unitScope !== 'ALL'
+    (currentUser.role === 'UNIT' || currentUser.role === 'STAF_UNIT') &&
+    currentUser.unitScope !== 'ALL'
       ? currentUser.unitScope
       : masterUnits[0]?.namaUnit || DEFAULT_MASTER_UNITS[0].namaUnit;
 
@@ -192,7 +193,11 @@ export const LetterExpeditionModule: React.FC<LetterExpeditionModuleProps> = ({
 
   const openCreateModal = () => {
     setTglMasukSurat(todayIsoDate());
-    setNamaPengaju(currentUser.role === 'UNIT' ? currentUser.namaLengkap : '');
+    setNamaPengaju(
+      currentUser.role === 'UNIT' || currentUser.role === 'STAF_UNIT'
+        ? currentUser.namaLengkap
+        : ''
+    );
     setUnitPengajuSelect(defaultUnitName);
     setUnitPengajuCustom('');
     setUrgensi('Biasa');

@@ -60,6 +60,7 @@ import {
   canManageUsers,
   canModifyBackups,
   canSubmitRequest,
+  canValidateRequest,
   filterArchivesByUser,
   filterLetterLogsByUser,
   filterNotificationsByUser,
@@ -457,11 +458,17 @@ export default function App() {
       handleListenerError
     );
 
-    const unsubArchives = subscribeArchives(
-      currentUser,
-      (list) => setArchives(list),
-      handleListenerError
-    );
+    const unsubArchives =
+      currentUser.role === 'STAF_UNIT'
+        ? (() => {
+            setArchives([]);
+            return () => {};
+          })()
+        : subscribeArchives(
+            currentUser,
+            (list) => setArchives(list),
+            handleListenerError
+          );
 
     const unsubLetterLogs = subscribeLetterLogs(
       currentUser,
@@ -821,7 +828,7 @@ export default function App() {
     if (
       !firebaseUser ||
       !currentUser ||
-      currentUser.role === 'UNIT' ||
+      !canValidateRequest(currentUser.role) ||
       (currentUser.role !== 'SUPER_ADMIN' && payload.role !== currentUser.role)
     ) {
       showToast('Aksi ditolak: hak akses tidak sesuai dengan peran akun Anda.');
@@ -1168,7 +1175,11 @@ export default function App() {
   };
 
   const handleAddArchive = async (docData: Omit<ArchiveDocument, 'id'>) => {
-    if (!firebaseUser || !currentUser || currentUser.role === 'UNIT' || currentUser.role === 'KASI') {
+    if (
+      !firebaseUser ||
+      !currentUser ||
+      !['SUPER_ADMIN', 'SEKRETARIS', 'DIREKTUR', 'KABID'].includes(currentUser.role)
+    ) {
       return;
     }
     const newId = `ARS-2026-${String(archives.length + 1).padStart(3, '0')}-${String(

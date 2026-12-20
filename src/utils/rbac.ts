@@ -28,6 +28,8 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'blueprint',
   ],
   UNIT: ['ikhtisar', 'input_pengajuan', 'arsip', 'ekspedisi_surat'],
+  STAF_UNIT: ['ikhtisar', 'ekspedisi_surat'],
+  STAF_MANAJEMEN: ['ikhtisar', 'analitik', 'arsip', 'ekspedisi_surat'],
   KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
   KABID: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
   DIREKTUR: [
@@ -72,6 +74,12 @@ export function normalizeRoleKey(role: UserRole | string): UserRole {
   if (clean.includes('DIREKTUR')) return 'DIREKTUR';
   if (clean.includes('KABID') || clean.includes('KABAG')) return 'KABID';
   if (clean.includes('KASI') || clean.includes('KASUBBAG')) return 'KASI';
+  if (clean === 'STAF_UNIT' || (clean.includes('STAF') && clean.includes('UNIT'))) {
+    return 'STAF_UNIT';
+  }
+  if (clean === 'STAF_MANAJEMEN' || clean.includes('STAF')) {
+    return 'STAF_MANAJEMEN';
+  }
   if (clean === 'UNIT') return 'UNIT';
   return 'SUPER_ADMIN';
 }
@@ -120,10 +128,15 @@ export function filterRequestsByUser(
   masterUnits: MasterUnit[] = DEFAULT_MASTER_UNITS
 ): UnitRequest[] {
   const role = normalizeRoleKey(user.role);
-  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+  if (
+    role === 'SUPER_ADMIN' ||
+    role === 'SEKRETARIS' ||
+    role === 'DIREKTUR' ||
+    role === 'STAF_MANAJEMEN'
+  ) {
     return requests;
   }
-  if (role === 'UNIT') {
+  if (role === 'UNIT' || role === 'STAF_UNIT') {
     if (user.unitScope === 'ALL') return requests;
     const scope = user.unitScope.toLowerCase();
     return requests.filter(
@@ -176,10 +189,13 @@ export function filterArchivesByUser(
   if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
     return archives;
   }
+  if (role === 'STAF_UNIT') {
+    return [];
+  }
   if (role === 'UNIT') {
     return archives.filter((a) => a.tingkatAkses === 'Umum RS');
   }
-  // KASI & KABID: Umum RS and Internal Bidang
+  // KASI, KABID, & STAF_MANAJEMEN: Umum RS and Internal Bidang
   return archives.filter((a) => a.tingkatAkses !== 'Terbatas Direksi');
 }
 
@@ -188,10 +204,15 @@ export function filterLetterLogsByUser(
   user: UserAccount
 ): LetterLog[] {
   const role = normalizeRoleKey(user.role);
-  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+  if (
+    role === 'SUPER_ADMIN' ||
+    role === 'SEKRETARIS' ||
+    role === 'DIREKTUR' ||
+    role === 'STAF_MANAJEMEN'
+  ) {
     return logs;
   }
-  if (role === 'UNIT') {
+  if (role === 'UNIT' || role === 'STAF_UNIT') {
     if (user.unitScope === 'ALL') return logs;
     const scope = user.unitScope.toLowerCase();
     return logs.filter((l) =>
@@ -237,6 +258,13 @@ export function getScopeBadgeLabel(user: UserAccount): string {
   if (role === 'SEKRETARIS' || role === 'DIREKTUR') {
     return 'Seluruh RSUD (3 Bidang/Bagian & 8 Seksi/Subbag)';
   }
+  if (role === 'STAF_MANAJEMEN') {
+    return 'Seluruh RSUD · Mode Pantau & Ekspedisi Surat';
+  }
+  if (role === 'STAF_UNIT') {
+    const unitLabel = user.unitScope === 'ALL' ? 'Semua Unit' : user.unitScope;
+    return `${unitLabel} · Mode Pantau`;
+  }
   if (role === 'UNIT') {
     return user.unitScope === 'ALL' ? 'Semua Unit' : user.unitScope;
   }
@@ -255,7 +283,12 @@ export function migrateAccountsToOfficialStructure(
 ): UserAccount[] {
   return accounts.map((acc) => {
     const role = normalizeRoleKey(acc.role);
-    if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+    if (
+      role === 'SUPER_ADMIN' ||
+      role === 'SEKRETARIS' ||
+      role === 'DIREKTUR' ||
+      role === 'STAF_MANAJEMEN'
+    ) {
       return {
         ...acc,
         role,
@@ -264,7 +297,7 @@ export function migrateAccountsToOfficialStructure(
         seksiScope: 'ALL',
       };
     }
-    if (role === 'UNIT') {
+    if (role === 'UNIT' || role === 'STAF_UNIT') {
       const mapping = resolveUnitMapping(acc.unitScope, masterUnits);
       return {
         ...acc,

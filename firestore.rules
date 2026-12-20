@@ -77,7 +77,7 @@ service cloud.firestore {
     // DOMAIN ENUM & BOUNDARY HELPERS
     // =========================================================================
     function isValidRole(val) {
-      return val in ['SUPER_ADMIN', 'SEKRETARIS', 'DIREKTUR', 'KABID', 'KASI', 'UNIT'];
+      return val in ['SUPER_ADMIN', 'SEKRETARIS', 'DIREKTUR', 'KABID', 'KASI', 'UNIT', 'STAF_MANAJEMEN', 'STAF_UNIT'];
     }
 
     function isValidBidang(val) {
@@ -316,8 +316,8 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 1500 &&
         (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 64)) &&
-        data.targetRoles is list && data.targetRoles.size() >= 1 && data.targetRoles.size() <= 6 &&
-        data.targetRoles.hasOnly(['SUPER_ADMIN', 'SEKRETARIS', 'DIREKTUR', 'KABID', 'KASI', 'UNIT']) &&
+        data.targetRoles is list && data.targetRoles.size() >= 1 && data.targetRoles.size() <= 8 &&
+        data.targetRoles.hasOnly(['SUPER_ADMIN', 'SEKRETARIS', 'DIREKTUR', 'KABID', 'KASI', 'UNIT', 'STAF_MANAJEMEN', 'STAF_UNIT']) &&
         isValidSeverity(data.severity) &&
         data.read is bool &&
         data.createdAt is timestamp &&
@@ -417,16 +417,18 @@ service cloud.firestore {
     // =========================================================================
     function canReadRequestData(reqData) {
       return isExecutive() ||
+        hasRole('STAF_MANAJEMEN') ||
         (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || reqData.bidang == currentUserDoc().bidangScope)) ||
         (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || reqData.seksi == currentUserDoc().seksiScope)) ||
-        (hasRole('UNIT') && (currentUserDoc().unitScope == 'ALL' || reqData.instalasi == currentUserDoc().unitScope));
+        ((hasRole('UNIT') || hasRole('STAF_UNIT')) && (currentUserDoc().unitScope == 'ALL' || reqData.instalasi == currentUserDoc().unitScope));
     }
 
     function canReadLetterLog(letterData) {
       return isExecutive() ||
+        hasRole('STAF_MANAJEMEN') ||
         (hasRole('KABID') && (currentUserDoc().bidangScope == 'ALL' || currentUserDoc().bidangScope in letterData.involvedBidangs)) ||
         (hasRole('KASI') && (currentUserDoc().seksiScope == 'ALL' || currentUserDoc().seksiScope in letterData.involvedSeksis)) ||
-        (hasRole('UNIT') && (currentUserDoc().unitScope == 'ALL' || currentUserDoc().unitScope in letterData.involvedUnits));
+        ((hasRole('UNIT') || hasRole('STAF_UNIT')) && (currentUserDoc().unitScope == 'ALL' || currentUserDoc().unitScope in letterData.involvedUnits));
     }
 
     // =========================================================================
@@ -557,13 +559,13 @@ service cloud.firestore {
     match /archives/{archiveId} {
       allow get: if isSignedIn() && isValidId(archiveId) && (
         isExecutive() ||
-        ((hasRole('KABID') || hasRole('KASI')) && existing().tingkatAkses in ['Umum RS', 'Internal Bidang']) ||
+        ((hasRole('KABID') || hasRole('KASI') || hasRole('STAF_MANAJEMEN')) && existing().tingkatAkses in ['Umum RS', 'Internal Bidang']) ||
         (hasRole('UNIT') && existing().tingkatAkses == 'Umum RS')
       );
 
       allow list: if isSignedIn() && (
         isExecutive() ||
-        ((hasRole('KABID') || hasRole('KASI')) && existing().tingkatAkses in ['Umum RS', 'Internal Bidang']) ||
+        ((hasRole('KABID') || hasRole('KASI') || hasRole('STAF_MANAJEMEN')) && existing().tingkatAkses in ['Umum RS', 'Internal Bidang']) ||
         (hasRole('UNIT') && existing().tingkatAkses == 'Umum RS')
       );
 

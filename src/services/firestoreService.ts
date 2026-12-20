@@ -191,7 +191,7 @@ function buildArchiveWritePayload(archive: ArchiveDocument, ownerUid: string) {
 function buildNotificationWritePayload(notif: SystemNotification, createdByUid: string) {
   const validRoles: UserRole[] = Array.from(
     new Set(notif.targetRoles.map((r) => normalizeRoleKey(r)))
-  ).slice(0, 6);
+  ).slice(0, 8);
   const payload: Record<string, unknown> = {
     id: sanitizeId(notif.id),
     createdBy: sanitizeId(createdByUid),
@@ -294,13 +294,18 @@ export function subscribeRequests(
   const col = collection(db, 'requests');
 
   let q;
-  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+  if (
+    role === 'SUPER_ADMIN' ||
+    role === 'SEKRETARIS' ||
+    role === 'DIREKTUR' ||
+    role === 'STAF_MANAJEMEN'
+  ) {
     q = query(col, limit(100));
   } else if (role === 'KABID' && user.bidangScope !== 'ALL') {
     q = query(col, where('bidang', '==', user.bidangScope), limit(100));
   } else if (role === 'KASI' && user.seksiScope && user.seksiScope !== 'ALL') {
     q = query(col, where('seksi', '==', user.seksiScope), limit(100));
-  } else if (role === 'UNIT' && user.unitScope !== 'ALL') {
+  } else if ((role === 'UNIT' || role === 'STAF_UNIT') && user.unitScope !== 'ALL') {
     q = query(col, where('instalasi', '==', user.unitScope), limit(100));
   } else {
     q = query(col, limit(100));
@@ -328,6 +333,10 @@ export function subscribeArchives(
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const role = normalizeRoleKey(user.role);
+  if (role === 'STAF_UNIT') {
+    onData([]);
+    return () => {};
+  }
   const col = collection(db, 'archives');
 
   let q;
@@ -336,6 +345,7 @@ export function subscribeArchives(
   } else if (role === 'UNIT') {
     q = query(col, where('tingkatAkses', '==', 'Umum RS'), limit(100));
   } else {
+    // KABID, KASI, STAF_MANAJEMEN: Umum RS & Internal Bidang
     q = query(
       col,
       where('tingkatAkses', 'in', ['Umum RS', 'Internal Bidang']),
@@ -549,13 +559,18 @@ export function subscribeLetterLogs(
   const col = collection(db, 'letterLogs');
 
   let q;
-  if (role === 'SUPER_ADMIN' || role === 'SEKRETARIS' || role === 'DIREKTUR') {
+  if (
+    role === 'SUPER_ADMIN' ||
+    role === 'SEKRETARIS' ||
+    role === 'DIREKTUR' ||
+    role === 'STAF_MANAJEMEN'
+  ) {
     q = query(col, limit(100));
   } else if (role === 'KABID' && user.bidangScope !== 'ALL') {
     q = query(col, where('involvedBidangs', 'array-contains', user.bidangScope), limit(100));
   } else if (role === 'KASI' && user.seksiScope && user.seksiScope !== 'ALL') {
     q = query(col, where('involvedSeksis', 'array-contains', user.seksiScope), limit(100));
-  } else if (role === 'UNIT' && user.unitScope !== 'ALL') {
+  } else if ((role === 'UNIT' || role === 'STAF_UNIT') && user.unitScope !== 'ALL') {
     q = query(col, where('involvedUnits', 'array-contains', user.unitScope), limit(100));
   } else {
     q = query(col, limit(100));

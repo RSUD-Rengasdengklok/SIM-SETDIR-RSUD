@@ -244,7 +244,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     let finalBidang = 'ALL';
     let finalSeksi = 'ALL';
 
-    if (role === 'UNIT') {
+    if (role === 'UNIT' || role === 'STAF_UNIT') {
       if (unitScope === '__CUSTOM__') {
         const customName = customUnitScope.trim() || defaultUnitName;
         finalUnit = customName;
@@ -432,7 +432,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     let finalBidang = 'ALL';
     let finalSeksi = 'ALL';
 
-    if (editRole === 'UNIT') {
+    if (editRole === 'UNIT' || editRole === 'STAF_UNIT') {
       if (editUnit === '__CUSTOM__') {
         const customName = editCustomUnit.trim() || defaultUnitName;
         finalUnit = customName;
@@ -654,9 +654,16 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               </div>
             </div>
             <div className="bg-white rounded-[20px] p-5">
-              <div className="text-xs text-[#7B8E8B]">Akun Kepala Unit</div>
+              <div className="text-xs text-[#7B8E8B]">Akun Unit &amp; Staf</div>
               <div className="text-2xl font-display font-bold font-mono tabular-nums text-[#1E2F2D] mt-1.5">
-                {accounts.filter((a) => a.role === 'UNIT').length}
+                {
+                  accounts.filter(
+                    (a) =>
+                      a.role === 'UNIT' ||
+                      a.role === 'STAF_UNIT' ||
+                      a.role === 'STAF_MANAJEMEN'
+                  ).length
+                }
               </div>
             </div>
             <div className="bg-white rounded-[20px] p-5">
@@ -737,6 +744,8 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     'KABID',
                     'KASI',
                     'UNIT',
+                    'STAF_MANAJEMEN',
+                    'STAF_UNIT',
                   ] as const
                 ).map((r) => (
                   <button
@@ -753,6 +762,10 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       ? 'Semua'
                       : r === 'SUPER_ADMIN'
                       ? 'SUPER ADMIN'
+                      : r === 'STAF_MANAJEMEN'
+                      ? 'STAF MANAJEMEN'
+                      : r === 'STAF_UNIT'
+                      ? 'STAF UNIT'
                       : r}
                   </button>
                 ))}
@@ -782,7 +795,8 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                   {filteredAccounts.map((acc) => {
                     const isSelf = acc.id === currentUserId;
                     const unitMap =
-                      acc.role === 'UNIT' && acc.unitScope !== 'ALL'
+                      (acc.role === 'UNIT' || acc.role === 'STAF_UNIT') &&
+                      acc.unitScope !== 'ALL'
                         ? resolveUnitMapping(acc.unitScope, masterUnits)
                         : null;
                     return (
@@ -816,13 +830,19 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                             {ROLES.find((r) => r.id === acc.role)?.label ??
                               acc.role}
                           </div>
-                          {acc.role === 'UNIT' ? (
+                          {acc.role === 'UNIT' || acc.role === 'STAF_UNIT' ? (
                             <div className="text-[11px] text-[#516663] mt-0.5 space-y-0.5">
                               <div>
                                 <span className="font-semibold text-[#1E2F2D]">
                                   Unit:
                                 </span>{' '}
                                 {acc.unitScope}
+                                {acc.role === 'STAF_UNIT' && (
+                                  <span className="text-[#B5871B] font-semibold">
+                                    {' '}
+                                    · Mode Pantau &amp; Ekspedisi Surat
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[#7B8E8B]">
                                 {acc.seksiScope && acc.seksiScope !== 'ALL'
@@ -832,6 +852,15 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                                 {acc.bidangScope && acc.bidangScope !== 'ALL'
                                   ? acc.bidangScope
                                   : unitMap?.bidang}
+                              </div>
+                            </div>
+                          ) : acc.role === 'STAF_MANAJEMEN' ? (
+                            <div className="text-[11px] text-[#516663] mt-0.5 space-y-0.5">
+                              <div className="font-semibold text-[#1E2F2D]">
+                                Seluruh RSUD · Mode Pantau (Baca Saja)
+                              </div>
+                              <div className="text-[#7B8E8B]">
+                                Arsip Umum RS &amp; Internal Bidang · Ekspedisi Arsip Surat
                               </div>
                             </div>
                           ) : acc.role === 'KASI' ? (
@@ -1242,10 +1271,27 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
                       setRole(nextRole);
-                      if (nextRole === 'UNIT' && unitScope !== '__CUSTOM__') {
+                      if (
+                        (nextRole === 'UNIT' || nextRole === 'STAF_UNIT') &&
+                        unitScope !== '__CUSTOM__'
+                      ) {
                         const m = resolveUnitMapping(unitScope, masterUnits);
                         setBidangScope(m.bidang);
                         setSeksiScope(m.seksi);
+                      }
+                      const autoDefaultTitles = [
+                        'Kepala Instalasi / Ruangan',
+                        'Staf Unit / Instalasi',
+                        'Staf Manajemen RSUD',
+                        'Kepala Seksi / Kasubbag',
+                        'Kepala Bidang / Bagian',
+                      ];
+                      if (!jabatan.trim() || autoDefaultTitles.includes(jabatan.trim())) {
+                        if (nextRole === 'STAF_UNIT') setJabatan('Staf Unit / Instalasi');
+                        else if (nextRole === 'STAF_MANAJEMEN') setJabatan('Staf Manajemen RSUD');
+                        else if (nextRole === 'UNIT') setJabatan('Kepala Instalasi / Ruangan');
+                        else if (nextRole === 'KASI') setJabatan('Kepala Seksi / Kasubbag');
+                        else if (nextRole === 'KABID') setJabatan('Kepala Bidang / Bagian');
                       }
                     }}
                     className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl"
@@ -1282,7 +1328,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 </div>
               </div>
 
-              {role === 'UNIT' && (
+              {(role === 'UNIT' || role === 'STAF_UNIT') && (
                 <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
                   <div>
                     <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
@@ -1368,6 +1414,20 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       </span>
                     </div>
                   )}
+                  {role === 'STAF_UNIT' && (
+                    <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC]">
+                      Hak akses <strong>Staf Unit</strong> dibatasi pada unit di atas: hanya memantau progres pengajuan unit (baca saja) dan Ekspedisi Arsip Surat. Tidak memiliki akses input pengajuan, validasi, maupun Arsip Digital.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {role === 'STAF_MANAJEMEN' && (
+                <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl text-xs text-[#516663] leading-relaxed">
+                  <div className="font-semibold text-[#1E2F2D] mb-1">
+                    Lingkup Otomatis: Seluruh RSUD (Mode Pantau &amp; Ekspedisi Surat)
+                  </div>
+                  Akun <strong>Staf Manajemen</strong> dapat memantau seluruh data pengajuan &amp; analitik kebijakan RSUD (baca saja), membaca/mengunduh Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta mencatat dan memantau Ekspedisi Arsip Surat.
                 </div>
               )}
 
@@ -1540,7 +1600,10 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
                       setEditRole(nextRole);
-                      if (nextRole === 'UNIT' && editUnit !== '__CUSTOM__') {
+                      if (
+                        (nextRole === 'UNIT' || nextRole === 'STAF_UNIT') &&
+                        editUnit !== '__CUSTOM__'
+                      ) {
                         const m = resolveUnitMapping(editUnit, masterUnits);
                         setEditBidang(m.bidang);
                         setEditSeksi(m.seksi);
@@ -1583,7 +1646,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 </div>
               </div>
 
-              {editRole === 'UNIT' && (
+              {(editRole === 'UNIT' || editRole === 'STAF_UNIT') && (
                 <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
                   <div>
                     <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
@@ -1664,6 +1727,20 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       </span>
                     </div>
                   )}
+                  {editRole === 'STAF_UNIT' && (
+                    <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC]">
+                      Hak akses <strong>Staf Unit</strong>: baca saja data unit ini + Ekspedisi Arsip Surat.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {editRole === 'STAF_MANAJEMEN' && (
+                <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl text-xs text-[#516663] leading-relaxed">
+                  <div className="font-semibold text-[#1E2F2D] mb-1">
+                    Lingkup Otomatis: Seluruh RSUD (Mode Pantau &amp; Ekspedisi Surat)
+                  </div>
+                  Memantau seluruh pengajuan &amp; analitik RSUD (baca saja), Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta Ekspedisi Arsip Surat.
                 </div>
               )}
 
