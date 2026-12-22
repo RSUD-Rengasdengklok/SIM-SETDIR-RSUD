@@ -72,8 +72,7 @@ interface UserManagementModuleProps {
   onRecoverForgottenAccount: (
     account: UserAccount,
     newUsername: string,
-    newPassword: string,
-    useCleanDomain?: boolean
+    newPassword: string
   ) => Promise<BulkPasswordActionResult>;
   onCleanNumberedAccount: (
     account: UserAccount,
@@ -1744,6 +1743,9 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                     value={editTarget.email || toStaffEmail(editTarget.username)}
                     className="w-full px-3 py-2 text-xs font-mono bg-[#EDF2F1] text-[#516663] border border-[#DCE6E4] rounded-xl"
                   />
+                  <p className="text-[10px] text-[#7B8E8B] mt-1">
+                    Untuk menyamakan atau membersihkan angka pada email Auth, gunakan tab Kelola &amp; Reset Sandi Massal.
+                  </p>
                 </div>
               </div>
 

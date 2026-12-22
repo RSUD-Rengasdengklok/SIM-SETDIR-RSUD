@@ -70,7 +70,6 @@ import {
 import { INITIAL_ARCHIVES } from './data/initialArchives';
 import {
   auth,
-  createCleanStaffAuthAccount,
   createStaffAuthAccount,
   deleteStaffAuthAccountWithPassword,
   formatFirebaseAuthError,
@@ -1159,8 +1158,7 @@ export default function App() {
   const handleRecoverForgottenAccount = async (
     account: UserAccount,
     newUsername: string,
-    newPassword: string,
-    useCleanDomain = true
+    newPassword: string
   ): Promise<BulkPasswordActionResult> => {
     if (!currentUser || !canManageUsers(currentUser.role)) {
       return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
@@ -1175,14 +1173,12 @@ export default function App() {
     if (cleanNewUsername.length < 3) {
       return { error: 'Username baru minimal 3 karakter.' };
     }
+    const targetEmail = toStaffEmail(cleanNewUsername);
     try {
-      const { uid: newUid, email: newEmail } = useCleanDomain
-        ? await createCleanStaffAuthAccount(
-            cleanNewUsername,
-            newPassword,
-            account.email
-          )
-        : await createStaffAuthAccount(cleanNewUsername, newPassword);
+      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
+        cleanNewUsername,
+        newPassword
+      );
 
       await createUserProfileInFirestore(newUid, {
         username: cleanNewUsername,
@@ -1206,9 +1202,7 @@ export default function App() {
           : '';
       if (code === 'auth/email-already-in-use') {
         return {
-          error: useCleanDomain
-            ? `Semua domain internal untuk @${cleanNewUsername} sudah terpakai di Firebase Auth.`
-            : `Email @${cleanNewUsername} masih ada di Firebase Auth. Pilih opsi Domain Internal Bersih atau hapus dulu di Console.`,
+          error: `Hapus ${targetEmail} di Firebase Console dulu, lalu klik proses ulang.`,
         };
       }
       return { error: formatFirebaseAuthError(err).message };
@@ -1235,14 +1229,22 @@ export default function App() {
       return { error: 'Username bersih tujuan minimal 3 karakter.' };
     }
 
-    const oldAuthEmail = account.email || toStaffEmail(account.username);
+    const oldAuthEmail = (
+      account.email || toStaffEmail(account.username)
+    ).toLowerCase();
+    const targetEmail = toStaffEmail(normalizedTarget);
+
+    if (targetEmail === oldAuthEmail) {
+      return {
+        error: `Email akun ini sudah ${targetEmail}. Gunakan Mode 3 (Ubah Sandi Massal) untuk mengubah sandinya.`,
+      };
+    }
 
     try {
-      // 1. Create clean number-free Firebase Auth user on clean internal domain
-      const { uid: newUid, email: newEmail } = await createCleanStaffAuthAccount(
+      // 1. Create clean number-free @simsetdir.rsud.local account in Firebase Auth
+      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
         normalizedTarget,
-        targetNewPassword,
-        oldAuthEmail
+        targetNewPassword
       );
 
       // 2. Copy exact RBAC profile & scopes to new Firestore user doc
@@ -1263,7 +1265,7 @@ export default function App() {
         await deleteUserProfileInFirestore(account.id);
       }
 
-      // 4. Automatically delete old numbered Firebase Auth account (e.g. zea2)
+      // 4. Automatically delete old numbered Firebase Auth account (e.g. dr.irwan2@simsetdir.rsud.local)
       try {
         await deleteStaffAuthAccountWithPassword(oldAuthEmail, currentOldPassword);
         return {
@@ -1276,10 +1278,19 @@ export default function App() {
           newUsername: normalizedTarget,
           newEmail,
           oldAuthDeleted: false,
-          warning: `Akun bersih @${normalizedTarget} aktif, namun hapus otomatis @${account.username} di Auth gagal (sandi akun lama berbeda).`,
+          warning: `Akun bersih ${newEmail} sudah aktif, namun hapus otomatis ${oldAuthEmail} di Auth gagal (sandi akun lama berbeda).`,
         };
       }
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          error: `Hapus ${targetEmail} (akun lama lupa sandi) di Firebase Console dulu, lalu klik proses ulang.`,
+        };
+      }
       return { error: formatFirebaseAuthError(err).message };
     }
   };

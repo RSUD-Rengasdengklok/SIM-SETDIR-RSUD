@@ -26,9 +26,10 @@ import {
   UserRole,
 } from '../types';
 import {
+  extractUsernameFromEmail,
   FIREBASE_PROJECT_ID,
   isInternalStaffEmail,
-  STAFF_CLEAN_EMAIL_DOMAIN,
+  STAFF_EMAIL_DOMAIN,
   toStaffEmail,
 } from '../firebase';
 
@@ -54,7 +55,7 @@ interface CompletedCredentialRecord {
   key: string;
   mode: BulkPasswordMode;
   role: UserRole;
-  oldUsername: string;
+  oldEmail: string;
   newUsername: string;
   newEmail: string;
   newPassword: string;
@@ -78,8 +79,7 @@ interface BulkPasswordManagerPanelProps {
   onRecoverForgottenAccount: (
     account: UserAccount,
     newUsername: string,
-    newPassword: string,
-    useCleanDomain?: boolean
+    newPassword: string
   ) => Promise<BulkPasswordActionResult>;
   onCleanNumberedAccount: (
     account: UserAccount,
@@ -128,15 +128,58 @@ function sanitizeUsername(raw: string): string {
     .slice(0, 48);
 }
 
-function hasTrailingDigits(username: string): boolean {
-  const clean = sanitizeUsername(username);
+function hasTrailingDigits(value: string): boolean {
+  const clean = sanitizeUsername(value);
   return /^([a-z][a-z0-9._-]{1,})\d+$/.test(clean);
 }
 
-function stripTrailingDigits(username: string): string {
-  const clean = sanitizeUsername(username) || 'pegawai';
+function stripTrailingDigits(value: string): string {
+  const clean = sanitizeUsername(value) || 'pegawai';
   const stripped = clean.replace(/\d+$/, '').replace(/[._-]+$/, '');
   return stripped.length >= 2 ? stripped : clean;
+}
+
+/**
+ * Detects accounts whose username OR internal Firebase Auth email local-part
+ * has trailing digits (e.g. zea2, or @dr.irwan with email dr.irwan2@simsetdir.rsud.local)
+ * OR whose internal Auth email does not match the clean username.
+ */
+function getAccountCleanupInfo(acc: UserAccount): {
+  needsCleanup: boolean;
+  emailLocal: string;
+  badgeText: string | null;
+} {
+  const rawEmail = (acc.email || toStaffEmail(acc.username)).toLowerCase();
+  const isInternal = isInternalStaffEmail(rawEmail);
+  const emailLocal = extractUsernameFromEmail(rawEmail);
+  const cleanUser = sanitizeUsername(acc.username);
+
+  const userHasDigits = hasTrailingDigits(cleanUser);
+  const emailHasDigits = isInternal && hasTrailingDigits(emailLocal);
+  const emailMismatch = isInternal && emailLocal !== cleanUser;
+
+  if (emailHasDigits && !userHasDigits) {
+    return {
+      needsCleanup: true,
+      emailLocal,
+      badgeText: `email berangka (${emailLocal})`,
+    };
+  }
+  if (userHasDigits) {
+    return {
+      needsCleanup: true,
+      emailLocal,
+      badgeText: 'berangka',
+    };
+  }
+  if (emailMismatch) {
+    return {
+      needsCleanup: true,
+      emailLocal,
+      badgeText: `email ≠ username (${emailLocal})`,
+    };
+  }
+  return { needsCleanup: false, emailLocal, badgeText: null };
 }
 
 function escapeCsvCell(value: string): string {
@@ -201,8 +244,10 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
       });
   }, [accounts, currentUserId]);
 
-  const numberedAccounts = useMemo(
-    () => eligibleAccounts.filter((acc) => hasTrailingDigits(acc.username)),
+  // Accounts with trailing digits in username OR email (e.g. dr.irwan2@simsetdir.rsud.local)
+  const accountsNeedingCleanup = useMemo(
+    () =>
+      eligibleAccounts.filter((acc) => getAccountCleanupInfo(acc).needsCleanup),
     [eligibleAccounts]
   );
 
@@ -212,13 +257,13 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
         a.active &&
         a.id !== currentUserId &&
         a.role !== 'SUPER_ADMIN' &&
-        hasTrailingDigits(a.username)
+        getAccountCleanupInfo(a).needsCleanup
     )
       ? 'clean_numbered'
       : 'recover_forgotten'
   );
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
-  const [onlyNumberedFilter, setOnlyNumberedFilter] = useState(false);
+  const [onlyCleanupFilter, setOnlyCleanupFilter] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -230,10 +275,6 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
   const [showOldPassword, setShowOldPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(true);
 
-  // Mode B (recover_forgotten) domain strategy: default clean domain (NO numbers!)
-  const [recoverDomainStrategy, setRecoverDomainStrategy] = useState<
-    'clean_domain' | 'legacy_same_domain'
-  >('clean_domain');
   const [customTargetUsernameMap, setCustomTargetUsernameMap] = useState<
     Record<string, string>
   >({});
@@ -250,18 +291,14 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
   const [failedCountLastRun, setFailedCountLastRun] = useState(0);
   const [sendingResetId, setSendingResetId] = useState<string | null>(null);
   const [copiedAction, setCopiedAction] = useState<
-    null | 'summary' | 'emails'
+    null | 'summary' | 'target_emails'
   >(null);
 
   const getTargetUsername = (acc: UserAccount): string => {
     if (customTargetUsernameMap[acc.id] !== undefined) {
       return customTargetUsernameMap[acc.id];
     }
-    if (mode === 'clean_numbered') {
-      return stripTrailingDigits(acc.username);
-    }
-    // In recover_forgotten, keep clean username without trailing digits!
-    return sanitizeUsername(acc.username);
+    return stripTrailingDigits(acc.username);
   };
 
   // Prune stale selected IDs whenever accounts list updates after migration/recovery
@@ -293,7 +330,11 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
     const q = searchQuery.trim().toLowerCase();
     return eligibleAccounts.filter((acc) => {
       if (roleFilter !== 'ALL' && acc.role !== roleFilter) return false;
-      if (mode === 'clean_numbered' && onlyNumberedFilter && !hasTrailingDigits(acc.username)) {
+      if (
+        mode === 'clean_numbered' &&
+        onlyCleanupFilter &&
+        !getAccountCleanupInfo(acc).needsCleanup
+      ) {
         return false;
       }
       if (!q) return true;
@@ -307,14 +348,13 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
         (acc.seksiScope || '').toLowerCase().includes(q)
       );
     });
-  }, [eligibleAccounts, roleFilter, onlyNumberedFilter, mode, searchQuery]);
+  }, [eligibleAccounts, roleFilter, onlyCleanupFilter, mode, searchQuery]);
 
   const selectedAccounts = useMemo(
     () => eligibleAccounts.filter((acc) => selectedIds.has(acc.id)),
     [eligibleAccounts, selectedIds]
   );
 
-  // Detect duplicate target usernames among selected rows (in clean_numbered or recover_forgotten)
   const duplicateTargetUsernameSet = useMemo(() => {
     if (mode === 'update_with_old') return new Set<string>();
     const counts = new Map<string, number>();
@@ -340,7 +380,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
 
     if (mode === 'clean_numbered') {
       if (oldUniformPassword.trim().length < 6) {
-        return 'Masukkan Kata Sandi Akun Berangka Saat Ini (min. 6 karakter) agar sistem dapat otomatis menghapus akun berangka 2 dari Firebase Auth.';
+        return 'Masukkan Kata Sandi Akun Berangka Saat Ini (min. 6 karakter) agar sistem dapat menghapus otomatis email berangka 2 dari Firebase Auth.';
       }
       if (!keepSamePasswordInCleanMode && newUniformPassword.trim().length < 6) {
         return 'Kata Sandi Baru untuk akun bersih tanpa angka minimal 6 karakter.';
@@ -356,7 +396,6 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
         return 'Kata Sandi Baru harus berbeda dari Kata Sandi Lama.';
       }
     } else {
-      // recover_forgotten
       if (newUniformPassword.trim().length < 6) {
         return 'Kata Sandi Baru Seragam minimal 6 karakter sesuai standar Firebase Authentication.';
       }
@@ -426,9 +465,9 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
     });
   };
 
-  const handleSelectAllNumbered = () => {
+  const handleSelectAllNeedingCleanup = () => {
     if (isRunning) return;
-    setSelectedIds(new Set(numberedAccounts.map((acc) => acc.id)));
+    setSelectedIds(new Set(accountsNeedingCleanup.map((acc) => acc.id)));
   };
 
   const handleClearVisibleSelection = () => {
@@ -463,22 +502,46 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
     }
   };
 
-  const handleCopySelectedEmails = async () => {
-    const targetList =
-      selectedAccounts.length > 0 ? selectedAccounts : filteredAccounts;
-    const lines = targetList.map(
-      (acc) =>
-        `${acc.email || toStaffEmail(acc.username)}  (${acc.namaLengkap} · ${acc.role})`
-    );
+  // Copies the EXACT target non-numbered @simsetdir.rsud.local emails that need to be deleted
+  // in Firebase Console first (if forgotten old accounts still occupy them) — NOT the ...2 emails!
+  const targetEmailsForConsoleDelete = useMemo(() => {
+    const source =
+      selectedAccounts.length > 0
+        ? selectedAccounts
+        : mode === 'clean_numbered' && accountsNeedingCleanup.length > 0
+        ? accountsNeedingCleanup
+        : filteredAccounts;
+    return source.map((acc) => ({
+      targetEmail: toStaffEmail(sanitizeUsername(getTargetUsername(acc))),
+      namaLengkap: acc.namaLengkap,
+      currentEmail: acc.email || toStaffEmail(acc.username),
+    }));
+  }, [
+    selectedAccounts,
+    mode,
+    accountsNeedingCleanup,
+    filteredAccounts,
+    customTargetUsernameMap,
+  ]);
+
+  const handleCopyTargetEmailsForConsole = async () => {
+    const lines = [
+      'DAFTAR EMAIL LAMA TANPA ANGKA UNTUK DIHAPUS DI FIREBASE CONSOLE AUTH',
+      '(Hapus akun tanpa angka di bawah ini — JANGAN hapus akun berangka 2 secara manual karena akan dihapus otomatis oleh aplikasi)',
+      '------------------------------------------------------------------------',
+      ...targetEmailsForConsoleDelete.map(
+        (item, idx) =>
+          `${idx + 1}. ${item.targetEmail}  — ${item.namaLengkap}`
+      ),
+    ];
     await writeClipboard(lines.join('\n'));
-    setCopiedAction('emails');
+    setCopiedAction('target_emails');
     setTimeout(() => setCopiedAction(null), 2500);
   };
 
   const handleExecuteBulk = async () => {
     if (isRunning || validationError || selectedAccounts.length === 0) return;
 
-    // Snapshot queue before Firestore onSnapshot mutates accounts
     const queue = selectedAccounts.map((acc) => ({
       account: { ...acc },
       targetUsername: sanitizeUsername(getTargetUsername(acc)),
@@ -500,6 +563,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
 
     for (let i = 0; i < queue.length; i += 1) {
       const { account, targetUsername } = queue[i];
+      const currentEmail = account.email || toStaffEmail(account.username);
       setProgress({ current: i + 1, total: queue.length });
       setRowStatusMap((prev) => ({
         ...prev,
@@ -507,9 +571,9 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
           status: 'processing',
           message:
             mode === 'clean_numbered'
-              ? `Memindahkan @${account.username} → @${targetUsername} & hapus akun lama…`
+              ? `Memindahkan ke ${toStaffEmail(targetUsername)} & hapus ${extractUsernameFromEmail(currentEmail)}…`
               : mode === 'recover_forgotten'
-              ? 'Menerbitkan ulang akun bersih tanpa angka…'
+              ? `Menerbitkan ulang ${toStaffEmail(targetUsername)}…`
               : 'Memperbarui sandi…',
         },
       }));
@@ -526,8 +590,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
         result = await onRecoverForgottenAccount(
           account,
           targetUsername,
-          targetNewPassword,
-          recoverDomainStrategy === 'clean_domain'
+          targetNewPassword
         );
       } else {
         result = await onBulkUpdateWithOldPassword(
@@ -539,6 +602,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
 
       if (result.error) {
         failedCount += 1;
+        // Keep failed rows checked so admin can fix in Console and retry in 1 click!
         setRowStatusMap((prev) => ({
           ...prev,
           [account.id]: {
@@ -549,12 +613,12 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
       } else {
         successCount += 1;
         const finalUsername = result.newUsername || account.username;
-        const finalEmail = result.newEmail || account.email || toStaffEmail(finalUsername);
+        const finalEmail = result.newEmail || toStaffEmail(finalUsername);
         newlyCompleted.push({
           key: `${account.id}-${Date.now()}-${i}`,
           mode,
           role: account.role,
-          oldUsername: account.username,
+          oldEmail: currentEmail,
           newUsername: finalUsername,
           newEmail: finalEmail,
           newPassword: targetNewPassword,
@@ -574,9 +638,9 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                 status: 'success',
                 message:
                   mode === 'clean_numbered'
-                    ? `@${finalUsername} aktif & @${account.username} dihapus dari Auth`
+                    ? `${finalEmail} aktif & email lama dihapus dari Auth`
                     : mode === 'recover_forgotten'
-                    ? `Dipulihkan tanpa angka (@${finalUsername})`
+                    ? `Berhasil dipulihkan (${finalEmail})`
                     : 'Sandi berhasil diperbarui',
               },
         }));
@@ -605,28 +669,28 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
     const headers = [
       'Mode Operasi',
       'Peran',
-      'Username Lama',
+      'Email Lama',
       'Username Login Bersih',
-      'Email Internal Firebase',
+      'Email Firebase (@simsetdir.rsud.local)',
       'Kata Sandi',
       'Nama Lengkap',
       'Jabatan',
       'Bidang / Bagian',
       'Seksi / Sub Bagian',
       'Unit / Instalasi',
-      'Status Hapus Akun Berangka',
+      'Status Hapus Email Berangka',
     ];
     const lines = [
       headers.map(escapeCsvCell).join(','),
       ...completedRecords.map((r) =>
         [
           r.mode === 'clean_numbered'
-            ? 'Kembalikan Tanpa Angka'
+            ? 'Pindahkan ke Tanpa Angka'
             : r.mode === 'recover_forgotten'
             ? 'Pulihkan Lupa Sandi'
             : 'Ubah Sandi Massal',
           ROLES.find((x) => x.id === r.role)?.label || r.role,
-          r.oldUsername,
+          r.oldEmail,
           r.newUsername,
           r.newEmail,
           r.newPassword,
@@ -652,7 +716,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const link = document.createElement('a');
     link.href = url;
-    link.download = `kredensial-bersih-simsetdir-rsud-${stamp}.csv`;
+    link.download = `kredensial-simsetdir-rsud-${stamp}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -662,7 +726,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
   const handleCopySummary = async () => {
     if (completedRecords.length === 0) return;
     const lines = [
-      'DAFTAR LOGIN AKUN SIM-SETDIR RSUD (TANPA ANGKA)',
+      'DAFTAR LOGIN AKUN SIM-SETDIR RSUD (@simsetdir.rsud.local)',
       `Total Akun Diproses: ${completedRecords.length}`,
       '----------------------------------------',
       ...completedRecords.map(
@@ -683,9 +747,9 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
 
   return (
     <div className="space-y-5">
-      {/* 3-Mode Selector Cards */}
+      {/* 3-Mode Selector Cards (All strictly using @simsetdir.rsud.local) */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Mode 1: Clean Numbered Accounts (zea2 -> zea + auto-delete zea2) */}
+        {/* Mode 1: Clean Numbered/Mismatched Emails -> @simsetdir.rsud.local + auto-delete ...2 */}
         <button
           type="button"
           disabled={isRunning}
@@ -708,12 +772,12 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                 }`}
               />
               <span className="text-xs sm:text-sm font-bold leading-snug">
-                Kembalikan Tanpa Angka (Hapus `...2`)
+                Bersihkan Email Berangka `...2` → `@simsetdir.rsud.local`
               </span>
             </div>
-            {numberedAccounts.length > 0 && (
+            {accountsNeedingCleanup.length > 0 && (
               <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-[#CA9A24] text-white rounded-md shrink-0">
-                {numberedAccounts.length} akun
+                {accountsNeedingCleanup.length} akun
               </span>
             )}
           </div>
@@ -722,11 +786,11 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
               mode === 'clean_numbered' ? 'text-[#DCE7E6]' : 'text-[#516663]'
             }`}
           >
-            Ubah otomatis <code className="font-mono">zea2 → zea</code> tanpa hapus manual di Console (pakai domain internal bersih), sekaligus <strong>menghapus otomatis akun `...2`</strong> dari Firebase Auth.
+            Deteksi otomatis akun berangka di username <strong>maupun di email</strong> (seperti <code className="font-mono">dr.irwan2</code>), pindahkan ke <code className="font-mono">@{STAFF_EMAIL_DOMAIN}</code> tanpa angka, lalu <strong>hapus otomatis akun `...2`</strong> dari Firebase Auth.
           </p>
         </button>
 
-        {/* Mode 2: Recover Forgotten Password (Clean Domain — Zero Numbers!) */}
+        {/* Mode 2: Recover Forgotten Password on @simsetdir.rsud.local */}
         <button
           type="button"
           disabled={isRunning}
@@ -749,7 +813,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                 }`}
               />
               <span className="text-xs sm:text-sm font-bold leading-snug">
-                Pulihkan Lupa Sandi Total (Tanpa Angka)
+                Pulihkan Lupa Sandi Total (`@simsetdir.rsud.local`)
               </span>
             </div>
             {mode === 'recover_forgotten' && (
@@ -763,7 +827,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
               mode === 'recover_forgotten' ? 'text-[#DCE7E6]' : 'text-[#516663]'
             }`}
           >
-            Untuk akun yang benar-benar lupa sandi lama. Terbitkan ulang dengan <strong>username asli tetap tanpa angka</strong> menggunakan domain internal bersih dan salin seluruh hak akses RBAC.
+            Terbitkan ulang akun yang lupa sandi total pada domain resmi <code className="font-mono">@{STAFF_EMAIL_DOMAIN}</code> tanpa angka (setelah email lama dihapus di Firebase Console) sambil menyalin penuh hak akses RBAC.
           </p>
         </button>
 
@@ -803,7 +867,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
               mode === 'update_with_old' ? 'text-[#DCE7E6]' : 'text-[#516663]'
             }`}
           >
-            Perbarui kata sandi banyak akun sekaligus yang masih memakai sandi seragam lama ke sandi baru melalui sesi autentikasi terisolasi tanpa memutus sesi Admin.
+            Perbarui kata sandi banyak akun sekaligus yang masih memakai sandi seragam lama ke sandi baru secara langsung tanpa perlu menghapus akun di Firebase Console.
           </p>
         </button>
       </section>
@@ -811,6 +875,107 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
       {/* Configuration & Action Card */}
       <section className="bg-white rounded-[22px] border border-[#DCE6E4] overflow-hidden">
         <div className="p-5 bg-[#F7FAF9] border-b border-[#E6EEEC] space-y-4">
+          {/* 2-Step Guide Banner for Mode 1 & Mode 2 (Single Official Domain @simsetdir.rsud.local) */}
+          {(mode === 'clean_numbered' || mode === 'recover_forgotten') && (
+            <div className="p-4 bg-white border border-[#CA9A24]/45 rounded-xl space-y-3">
+              <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-3">
+                <div className="space-y-1.5 text-xs text-[#394E4B]">
+                  <div className="font-bold text-[#1E2F2D] flex items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#3D5552] text-[#F4C74E] font-mono text-[11px] font-bold">
+                      1
+                    </span>
+                    <span>
+                      Langkah 1 di Firebase Console: Hapus dulu email lama <strong>tanpa angka</strong> yang lupa sandi
+                    </span>
+                  </div>
+                  <p className="text-[#516663] pl-7 leading-relaxed">
+                    Hapus akun lama tanpa angka (contoh: <code className="font-mono text-[#1E2F2D]">dr.irwan@{STAFF_EMAIL_DOMAIN}</code>, <code className="font-mono text-[#1E2F2D]">dani@{STAFF_EMAIL_DOMAIN}</code>) di Firebase Console agar alamat tersebut kosong kembali.{' '}
+                    {mode === 'clean_numbered' && (
+                      <strong>
+                        Akun berangka `2` (mis. <code className="font-mono">dr.irwan2@...</code>) TIDAK perlu dihapus manual karena akan dihapus otomatis oleh aplikasi pada Langkah 2.
+                      </strong>
+                    )}
+                  </p>
+                  <div className="font-bold text-[#1E2F2D] flex items-center gap-2 pt-1">
+                    <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#CA9A24] text-white font-mono text-[11px] font-bold">
+                      2
+                    </span>
+                    <span>
+                      {mode === 'clean_numbered'
+                        ? `Langkah 2 di Aplikasi: Centang akun berangka, masukkan sandi akun ...2 saat ini, lalu klik tombol Pindahkan ke @${STAFF_EMAIL_DOMAIN}`
+                        : `Langkah 2 di Aplikasi: Centang akun yang baru dihapus di Console, isi Kata Sandi Baru Seragam, lalu klik Pulihkan`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyTargetEmailsForConsole()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#3D5552] bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl hover:bg-[#EDF2F1] cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedAction === 'target_emails' ? (
+                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-[#CA9A24]" />
+                    )}
+                    <span>
+                      {copiedAction === 'target_emails'
+                        ? 'Daftar Email Tersalin!'
+                        : `Salin Email Lama untuk Dihapus (${targetEmailsForConsoleDelete.length})`}
+                    </span>
+                  </button>
+                  <a
+                    href={firebaseAuthConsoleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1E2F2D] bg-[#FBF5E6] border border-[#CA9A24]/50 rounded-xl hover:bg-[#F5E8C3] whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#9A7110]" />
+                    <span>Buka Firebase Console Auth</span>
+                  </a>
+                </div>
+              </div>
+
+              {mode === 'clean_numbered' && (
+                <div className="pt-2.5 border-t border-[#EEF3F2] flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-[#516663]">
+                    Terdeteksi{' '}
+                    <strong className="font-mono text-[#1E2F2D]">
+                      {accountsNeedingCleanup.length} akun
+                    </strong>{' '}
+                    dengan username atau email Auth masih berangka / tidak sinkron.
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {accountsNeedingCleanup.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={handleSelectAllNeedingCleanup}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#CA9A24] hover:bg-[#B5871B] rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          Pilih Semua Akun Berangka / Tidak Sinkron (
+                          {accountsNeedingCleanup.length})
+                        </span>
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3D5552] bg-[#F7FAF9] border border-[#DCE6E4] rounded-lg cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={onlyCleanupFilter}
+                        onChange={(e) => setOnlyCleanupFilter(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[#3D5552]"
+                      />
+                      <span>Tampilkan Hanya yang Berangka / Tidak Sinkron</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Password Inputs Row */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
             {(mode === 'clean_numbered' || mode === 'update_with_old') && (
@@ -829,7 +994,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                     onChange={(e) => setOldUniformPassword(e.target.value)}
                     placeholder={
                       mode === 'clean_numbered'
-                        ? 'Sandi akun zea2, wiwi2 saat ini'
+                        ? 'Sandi akun dr.irwan2, zea2 saat ini'
                         : 'Masukkan sandi lama, mis. Rsud2026!'
                     }
                     className="w-full pl-9 pr-10 py-2 text-sm font-mono bg-white border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552] disabled:bg-[#EDF2F1]"
@@ -889,7 +1054,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                   </div>
                 ) : (
                   <p className="text-[11px] text-[#516663] leading-relaxed">
-                    Pegawai tetap memakai sandi yang sama seperti akun <code className="font-mono">...2</code> saat ini—cukup login tanpa mengetik angka <code className="font-mono">2</code>.
+                    Sandi akun baru (<code className="font-mono">dr.irwan@{STAFF_EMAIL_DOMAIN}</code>) disamakan otomatis dengan sandi akun berangka saat ini.
                   </p>
                 )}
               </div>
@@ -963,126 +1128,25 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                   {isRunning
                     ? `Memproses ${progress.current}/${progress.total}…`
                     : mode === 'clean_numbered'
-                    ? `Bersihkan ${selectedAccounts.length} Akun & Hapus ...2`
+                    ? `Pindahkan ${selectedAccounts.length} Akun & Hapus ...2`
                     : mode === 'recover_forgotten'
-                    ? `Pulihkan ${selectedAccounts.length} Akun Tanpa Angka`
+                    ? `Pulihkan ${selectedAccounts.length} Akun ke @${STAFF_EMAIL_DOMAIN}`
                     : `Ubah Sandi ${selectedAccounts.length} Akun Terpilih`}
                 </span>
               </button>
             </div>
           </div>
 
-          {/* Mode 1 (clean_numbered) Quick Helper Banner */}
-          {mode === 'clean_numbered' && (
-            <div className="p-3.5 bg-white border border-[#DCE6E4] rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="text-xs text-[#394E4B] space-y-1">
-                <div className="font-bold text-[#1E2F2D]">
-                  Otomatis Tanpa Hapus Manual di Firebase Console · Format Email Bersih: <code className="font-mono text-[#3D5552]">@{STAFF_CLEAN_EMAIL_DOMAIN}</code>
-                </div>
-                <p className="text-[#516663]">
-                  Sistem membuat akun baru tanpa angka (<code className="font-mono">zea@{STAFF_CLEAN_EMAIL_DOMAIN}</code>), menyalin penuh data profil &amp; hak akses RSUD, lalu menghapus otomatis akun berangka (<code className="font-mono">zea2</code>) dari Firebase Auth. Halaman login otomatis mengenali username singkat <code className="font-mono">zea</code>.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {numberedAccounts.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={handleSelectAllNumbered}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#CA9A24] hover:bg-[#B5871B] rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Pilih Semua Akun Berangka ({numberedAccounts.length})</span>
-                  </button>
-                )}
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3D5552] bg-[#F7FAF9] border border-[#DCE6E4] rounded-lg cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={onlyNumberedFilter}
-                    onChange={(e) => setOnlyNumberedFilter(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#3D5552]"
-                  />
-                  <span>Tampilkan Hanya Akun Berangka</span>
-                </label>
-              </div>
-            </div>
-          )}
-
-          {/* Mode 2 (recover_forgotten) Domain Strategy */}
-          {mode === 'recover_forgotten' && (
-            <div className="p-3.5 bg-white border border-[#DCE6E4] rounded-xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-              <div className="space-y-1.5">
-                <div className="text-xs font-bold text-[#1E2F2D]">
-                  Format Email Pemulihan (Username Tetap Tanpa Angka):
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => setRecoverDomainStrategy('clean_domain')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                      recoverDomainStrategy === 'clean_domain'
-                        ? 'bg-[#3D5552] text-white border-[#3D5552]'
-                        : 'bg-[#F7FAF9] text-[#516663] border-[#DCE6E4] hover:text-[#1E2F2D]'
-                    }`}
-                  >
-                    Domain Internal Bersih (@{STAFF_CLEAN_EMAIL_DOMAIN} — Tanpa Hapus Console)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => setRecoverDomainStrategy('legacy_same_domain')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                      recoverDomainStrategy === 'legacy_same_domain'
-                        ? 'bg-[#3D5552] text-white border-[#3D5552]'
-                        : 'bg-[#F7FAF9] text-[#516663] border-[#DCE6E4] hover:text-[#1E2F2D]'
-                    }`}
-                  >
-                    Domain Lama (@simsetdir.rsud.local — Jika Auth Lama Sudah Dihapus di Console)
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void handleCopySelectedEmails()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#3D5552] bg-[#F7FAF9] border border-[#DCE6E4] rounded-lg hover:bg-[#EDF2F1] cursor-pointer whitespace-nowrap"
-                >
-                  {copiedAction === 'emails' ? (
-                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5 text-[#CA9A24]" />
-                  )}
-                  <span>
-                    {copiedAction === 'emails'
-                      ? 'Email Tersalin'
-                      : `Salin Daftar Email (${
-                          selectedAccounts.length > 0
-                            ? selectedAccounts.length
-                            : filteredAccounts.length
-                        })`}
-                  </span>
-                </button>
-                <a
-                  href={firebaseAuthConsoleUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E2F2D] bg-[#FBF5E6] border border-[#CA9A24]/50 rounded-lg hover:bg-[#F5E8C3] whitespace-nowrap"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-[#9A7110]" />
-                  <span>Buka Firebase Console Auth</span>
-                </a>
-              </div>
-            </div>
-          )}
-
           {/* Anti-Self-Lockout Note + Quick Link to Self-Service Password Change */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#516663]">
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#3D5552] shrink-0" />
               <span>
-                Seluruh akun aktif lintas jabatan ditampilkan (Direktur, Sekretaris, Kabid, Kasi, Unit, Staf Manajemen, Staf Unit). Akun Super Admin &amp; akun aktif Anda dikecualikan demi keamanan.
+                Seluruh akun menggunakan domain tunggal resmi{' '}
+                <code className="font-mono font-semibold text-[#1E2F2D]">
+                  @{STAFF_EMAIL_DOMAIN}
+                </code>
+                . Akun Super Admin &amp; akun aktif Anda dikecualikan demi keamanan.
               </span>
             </div>
             {onOpenSelfPasswordModal && (
@@ -1105,10 +1169,10 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3D5552]" />
                   <span>
                     {mode === 'clean_numbered'
-                      ? 'Mengembalikan akun ke username tanpa angka & menghapus akun berangka dari Firebase Auth… (sesi Admin tetap aktif)'
+                      ? `Memindahkan akun ke @${STAFF_EMAIL_DOMAIN} tanpa angka & menghapus akun berangka dari Firebase Auth…`
                       : mode === 'recover_forgotten'
-                      ? 'Menerbitkan ulang akun tanpa angka & menyalin profil RBAC ke Firestore… (sesi Admin tetap aktif)'
-                      : 'Memperbarui kata sandi melalui sesi Firebase terisolasi… (sesi Admin tetap aktif)'}
+                      ? `Menerbitkan ulang akun @${STAFF_EMAIL_DOMAIN} & menyalin profil RBAC…`
+                      : 'Memperbarui kata sandi melalui sesi Firebase terisolasi…'}
                   </span>
                 </span>
                 <span className="font-mono tabular-nums font-bold text-[#3D5552]">
@@ -1135,18 +1199,19 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                     {mode === 'clean_numbered' &&
                       ` (${
                         completedRecords.filter((r) => r.oldAuthDeleted).length
-                      } akun berangka dihapus otomatis dari Firebase Auth)`}
+                      } email berangka dihapus otomatis dari Firebase Auth)`}
                     {failedCountLastRun > 0
-                      ? ` · ${failedCountLastRun} gagal`
+                      ? ` · ${failedCountLastRun} baris gagal masih tercentang untuk diproses ulang`
                       : ''}
                   </span>
                 </div>
                 <p className="text-[#516663]">
-                  Unduh CSV (Excel) atau salin teks sekarang untuk dibagikan kepada pegawai. Pegawai cukup mengetik username tanpa angka di halaman login.
+                  Unduh CSV (Excel) atau salin teks sekarang untuk dibagikan kepada pegawai. Seluruh akun login memakai username singkat tanpa angka pada domain{' '}
+                  <code className="font-mono">@{STAFF_EMAIL_DOMAIN}</code>.
                 </p>
                 {warningRecords.length > 0 && (
                   <p className="text-[#92400E] font-medium">
-                    Catatan: {warningRecords.length} akun bersih sudah aktif, namun akun berangka lamanya tidak terhapus otomatis karena kata sandi akun berangka tersebut sudah berbeda.
+                    Catatan: {warningRecords.length} akun bersih sudah aktif, namun penghapusan otomatis email berangka lamanya gagal karena sandi akun lama berbeda.
                   </p>
                 )}
               </div>
@@ -1185,7 +1250,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                 <div className="flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    <strong>{failedAccountIdsInModeOld.length} akun</strong> gagal karena kata sandi lama tidak cocok. Pindahkan langsung ke <strong>Pulihkan Lupa Sandi Total (Tanpa Angka)</strong>.
+                    <strong>{failedAccountIdsInModeOld.length} akun</strong> gagal karena kata sandi lama tidak cocok. Pindahkan langsung ke <strong>Pulihkan Lupa Sandi Total</strong>.
                   </span>
                 </div>
                 <button
@@ -1236,7 +1301,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari username, nama pejabat, jabatan, unit, seksi, atau bidang..."
+                  placeholder="Cari username, email, nama pejabat, jabatan, unit, seksi, atau bidang..."
                   className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
                 />
               </div>
@@ -1269,20 +1334,18 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
             <thead>
               <tr className="bg-[#F7FAF9] border-b border-[#E6EEEC] text-[#516663]">
                 <th className="py-3 pl-5 pr-2 w-12 font-semibold">Pilih</th>
-                <th className="py-3 px-3 font-semibold min-w-[210px]">
-                  Akun &amp; Pejabat Saat Ini
+                <th className="py-3 px-3 font-semibold min-w-[220px]">
+                  Akun &amp; Email Auth Saat Ini
                 </th>
-                <th className="py-3 px-3 font-semibold min-w-[210px]">
+                <th className="py-3 px-3 font-semibold min-w-[200px]">
                   Peran &amp; Ruang Lingkup RSUD
                 </th>
                 {(mode === 'clean_numbered' || mode === 'recover_forgotten') && (
-                  <th className="py-3 px-3 font-semibold min-w-[240px]">
-                    {mode === 'clean_numbered'
-                      ? 'Username & Email Bersih Tujuan'
-                      : 'Username Login Pemulihan (Tanpa Angka)'}
+                  <th className="py-3 px-3 font-semibold min-w-[235px]">
+                    Email Tujuan (@{STAFF_EMAIL_DOMAIN})
                   </th>
                 )}
-                <th className="py-3 pl-3 pr-5 font-semibold text-right min-w-[200px]">
+                <th className="py-3 pl-3 pr-5 font-semibold text-right min-w-[220px]">
                   Status / Aksi Cepat
                 </th>
               </tr>
@@ -1303,9 +1366,10 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                   const rowStatus = rowStatusMap[acc.id];
                   const email = acc.email || toStaffEmail(acc.username);
                   const isInternalEmail = isInternalStaffEmail(email);
-                  const isNumbered = hasTrailingDigits(acc.username);
+                  const cleanupInfo = getAccountCleanupInfo(acc);
                   const targetValue = getTargetUsername(acc);
                   const cleanTarget = sanitizeUsername(targetValue);
+                  const targetEmail = toStaffEmail(cleanTarget || 'username');
                   const isDupTarget =
                     mode !== 'update_with_old' &&
                     isSelected &&
@@ -1315,12 +1379,6 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                           other.id !== acc.id &&
                           other.username.toLowerCase() === cleanTarget
                       ));
-
-                  const previewDomain =
-                    mode === 'recover_forgotten' &&
-                    recoverDomainStrategy === 'legacy_same_domain'
-                      ? 'simsetdir.rsud.local'
-                      : STAFF_CLEAN_EMAIL_DOMAIN;
 
                   return (
                     <tr
@@ -1351,13 +1409,13 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                       </td>
 
                       <td className="py-3 px-3 align-middle">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-bold text-[#3D5552]">
                             @{acc.username}
                           </span>
-                          {isNumbered && (
+                          {cleanupInfo.badgeText && (
                             <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-[#FBF5E6] text-[#9A7110] border border-[#CA9A24]/40 rounded">
-                              berangka
+                              {cleanupInfo.badgeText}
                             </span>
                           )}
                         </div>
@@ -1367,7 +1425,13 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                         <div className="text-[11px] text-[#7B8E8B]">
                           {acc.jabatan}
                         </div>
-                        <div className="text-[10px] font-mono text-[#7B8E8B] mt-0.5 truncate max-w-[240px]">
+                        <div
+                          className={`text-[10px] font-mono mt-0.5 truncate max-w-[240px] ${
+                            cleanupInfo.needsCleanup
+                              ? 'text-[#B45309] font-semibold'
+                              : 'text-[#7B8E8B]'
+                          }`}
+                        >
                           {email}
                         </div>
                       </td>
@@ -1406,7 +1470,7 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                             />
                           </div>
                           <div className="text-[10px] font-mono text-[#516663] mt-1 truncate max-w-[240px]">
-                            → {cleanTarget || 'username'}@{previewDomain}
+                            → {targetEmail}
                           </div>
                         </td>
                       )}
@@ -1425,28 +1489,28 @@ export const BulkPasswordManagerPanel: React.FC<BulkPasswordManagerPanelProps> =
                             </span>
                           ) : rowStatus?.status === 'warning' ? (
                             <span
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B45309] max-w-[240px] text-right"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B45309] max-w-[250px] text-right"
                               title={rowStatus.message}
                             >
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                              <span className="line-clamp-2">
+                              <span className="line-clamp-3">
                                 {rowStatus.message}
                               </span>
                             </span>
                           ) : rowStatus?.status === 'error' ? (
                             <span
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626] max-w-[240px] text-right"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626] max-w-[250px] text-right"
                               title={rowStatus.message}
                             >
                               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span className="line-clamp-2">
+                              <span className="line-clamp-3">
                                 {rowStatus.message}
                               </span>
                             </span>
                           ) : isSelected ? (
                             <span className="text-[11px] font-semibold text-[#3D5552]">
                               {mode === 'clean_numbered'
-                                ? `Siap → @${cleanTarget}`
+                                ? `Siap → ${cleanTarget}@${STAFF_EMAIL_DOMAIN}`
                                 : mode === 'recover_forgotten'
                                 ? 'Siap dipulihkan'
                                 : 'Siap diubah sandi'}
