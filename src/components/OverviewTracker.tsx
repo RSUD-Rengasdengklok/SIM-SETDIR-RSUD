@@ -20,6 +20,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  FileSpreadsheet,
   Filter,
   Search,
   SlidersHorizontal,
@@ -40,12 +41,14 @@ import {
   TopographicWaveBg,
 } from './MedicalIllustrations';
 import { canSubmitRequest } from '../utils/rbac';
+import { exportRequestsToExcel } from '../utils/excelExport';
 
 interface OverviewTrackerProps {
   requests: UnitRequest[];
   activeRole: UserRole;
   onSelectRequest: (request: UnitRequest) => void;
   onOpenNewModal: () => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 type StageFilter =
@@ -125,6 +128,7 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
   activeRole,
   onSelectRequest,
   onOpenNewModal,
+  onExportSuccess,
 }) => {
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
@@ -783,6 +787,29 @@ export const OverviewTracker: React.FC<OverviewTrackerProps> = ({
                   Reset Filter
                 </button>
               )}
+
+              <button
+                type="button"
+                disabled={filteredRequests.length === 0}
+                onClick={() => {
+                  const suffix =
+                    stageFilter !== 'ALL' ? stageFilter.toLowerCase() : undefined;
+                  const count = exportRequestsToExcel(filteredRequests, suffix);
+                  onExportSuccess?.(
+                    `Rekap Pengajuan Unit (${count} baris) berhasil diunduh ke Excel (.xlsx).`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A]" />
+                <span>
+                  Unduh Excel (
+                  <span className="font-mono tabular-nums">
+                    {filteredRequests.length}
+                  </span>
+                  )
+                </span>
+              </button>
             </div>
           </div>
         </div>

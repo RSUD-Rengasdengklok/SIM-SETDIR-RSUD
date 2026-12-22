@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   FileText,
   Loader2,
   Lock,
@@ -18,6 +19,7 @@ import {
   UnitRequest,
   UserRole,
 } from '../types';
+import { exportArchivesToExcel } from '../utils/excelExport';
 
 interface DigitalArchiveModuleProps {
   archives: ArchiveDocument[];
@@ -30,6 +32,7 @@ interface DigitalArchiveModuleProps {
   ) => void;
   onDeleteArchive: (id: string) => Promise<void> | void;
   onSelectRequest: (req: UnitRequest) => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 const ARCHIVE_CATEGORIES: ArchiveCategory[] = [
@@ -48,6 +51,7 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
   onUpdateArchiveStatus,
   onDeleteArchive,
   onSelectRequest,
+  onExportSuccess,
 }) => {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -164,16 +168,39 @@ export const DigitalArchiveModule: React.FC<DigitalArchiveModuleProps> = ({
             Repositori terkendali untuk Nota Dinas, SOP, Kepdir/Perdir, Dokumen RBA, dan Berita Acara yang tertaut langsung ke tiket unit.
           </p>
         </div>
-        {canManage && (
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            disabled={filteredArchives.length === 0}
+            onClick={() => {
+              const count = exportArchivesToExcel(filteredArchives);
+              onExportSuccess?.(
+                `Rekap Arsip Digital (${count} dokumen) berhasil diunduh ke Excel (.xlsx).`
+              );
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="w-4 h-4 text-[#F4C74E]" />
-            <span>Registrasi Arsip Baru</span>
+            <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+            <span>
+              Unduh Excel (
+              <span className="font-mono tabular-nums">
+                {filteredArchives.length}
+              </span>
+              )
+            </span>
           </button>
-        )}
+
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 text-[#F4C74E]" />
+              <span>Registrasi Arsip Baru</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Summary Metric Strip */}

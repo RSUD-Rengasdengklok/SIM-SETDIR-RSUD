@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   FileSignature,
+  FileSpreadsheet,
   Plus,
   Printer,
   QrCode,
@@ -30,6 +31,7 @@ import { FIREBASE_PROJECT_ID } from '../firebase';
 import { SignaturePad } from './SignaturePad';
 import { buildLetterQrUrl, QrCodeImage } from './QrCodeImage';
 import { formatIsoDateId, getUrgencyStyle } from './LetterQrKioskView';
+import { exportLetterLogsToExcel } from '../utils/excelExport';
 
 interface LetterExpeditionModuleProps {
   letterLogs: LetterLog[];
@@ -54,6 +56,7 @@ interface LetterExpeditionModuleProps {
     }
   ) => Promise<LetterLog | null>;
   onDeleteLetter: (letterId: string) => Promise<void>;
+  onExportSuccess?: (msg: string) => void;
 }
 
 const ITEMS_PER_PAGE = 5;
@@ -74,6 +77,7 @@ export const LetterExpeditionModule: React.FC<LetterExpeditionModuleProps> = ({
   onCreateLetter,
   onCompleteHandover,
   onDeleteLetter,
+  onExportSuccess,
 }) => {
   const canManageDesk =
     currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'SEKRETARIS';
@@ -363,6 +367,26 @@ export const LetterExpeditionModule: React.FC<LetterExpeditionModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={filteredLogs.length === 0}
+            onClick={() => {
+              const count = exportLetterLogsToExcel(filteredLogs);
+              onExportSuccess?.(
+                `Rekap Ekspedisi Surat (${count} surat) berhasil diunduh ke Excel (.xlsx).`
+              );
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+            <span>
+              Unduh Excel (
+              <span className="font-mono tabular-nums">
+                {filteredLogs.length}
+              </span>
+              )
+            </span>
+          </button>
           {canManageDesk && (
             <button
               type="button"

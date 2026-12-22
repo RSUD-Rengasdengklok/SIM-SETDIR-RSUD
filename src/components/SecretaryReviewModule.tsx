@@ -2,8 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
-  Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   Gavel,
   Search,
@@ -16,10 +16,12 @@ import {
   BudgetTarget,
   PriorityLevel,
   resolveDirectorRouting,
+  ROLES,
   STAGE_META,
   UnitRequest,
   UserRole,
 } from '../types';
+import { exportSecretaryRecapToExcel } from '../utils/excelExport';
 
 export interface SecretaryTriagePayload {
   mode: 'ARSIP_SELESAI' | 'PERLU_KEPUTUSAN' | 'KEMBALIKAN_BIDANG';
@@ -36,6 +38,7 @@ interface SecretaryReviewModuleProps {
   currentUserName: string;
   onSelectRequest: (req: UnitRequest) => void;
   onSecretaryTriage: (requestId: string, payload: SecretaryTriagePayload) => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 type ReviewTab = 'menunggu_tinjauan' | 'perlu_keputusan' | 'cukup_diketahui';
@@ -47,6 +50,7 @@ export const SecretaryReviewModule: React.FC<SecretaryReviewModuleProps> = ({
   currentUserName,
   onSelectRequest,
   onSecretaryTriage,
+  onExportSuccess,
 }) => {
   const isDirector = activeRole === 'DIREKTUR';
   const canTriage = activeRole === 'SEKRETARIS' || activeRole === 'SUPER_ADMIN';
@@ -184,51 +188,26 @@ export const SecretaryReviewModule: React.FC<SecretaryReviewModuleProps> = ({
     setTriageTarget(null);
   };
 
-  const handleExportRecapCSV = () => {
-    const headers = [
-      'ID_Tiket',
-      'Instalasi',
-      'Bidang_Bagian',
-      'Seksi_Subbag',
-      'Prioritas',
-      'Target_Anggaran',
-      'Status_Tahap',
-      'Arah_Direktur',
-      'Kendala',
-      'Kebutuhan',
-      'Nama_Kabid',
-      'Masukan_Kabid',
-      'Catatan_Sekretaris',
-      'Keputusan_Direktur',
-    ];
-    const rows = activeList.map((r) =>
-      [
-        r.id,
-        r.instalasi,
-        r.bidang,
-        r.seksi || '',
-        r.prioritas,
-        r.targetAnggaran,
-        STAGE_META[r.stage].label,
-        resolveDirectorRouting(r),
-        r.kendala,
-        r.kebutuhan,
-        r.namaKabid,
-        r.masukanKabid,
-        r.catatanSekretaris,
-        r.keputusanDirektur,
-      ]
-        .map((val) => `"${String(val || '').replace(/"/g, '""')}"`)
-        .join(',')
+  const handleExportRecapExcel = () => {
+    const tabLabel =
+      effectiveTab === 'menunggu_tinjauan'
+        ? 'Menunggu Tinjauan Sekretaris'
+        : effectiveTab === 'perlu_keputusan'
+        ? 'Perlu Keputusan Direktur'
+        : 'Cukup Diketahui Direktur';
+    const roleLabel = ROLES.find((r) => r.id === activeRole)?.label ?? activeRole;
+    const count = exportSecretaryRecapToExcel(activeList, {
+      tabLabel,
+      pendingCount: pendingReview.length,
+      needDecisionCount: needDirectorDecision.length,
+      unansweredCount: unansweredForDirector,
+      infoOnlyCount: infoOnlyCompleted.length,
+      roleLabel,
+      bidangFilter,
+    });
+    onExportSuccess?.(
+      `Rekap ${tabLabel} (${count} baris, 2 sheet) berhasil diunduh ke Excel (.xlsx).`
     );
-    const csv = '\uFEFF' + headers.join(',') + '\n' + rows.join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Rekap_${effectiveTab}_SIM-SETDIR.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   return (
@@ -250,11 +229,15 @@ export const SecretaryReviewModule: React.FC<SecretaryReviewModuleProps> = ({
 
         <button
           type="button"
-          onClick={handleExportRecapCSV}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1E2F2D] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          disabled={activeList.length === 0}
+          onClick={handleExportRecapExcel}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Download className="w-3.5 h-3.5 text-[#3D5552]" />
-          <span>Unduh Rekap CSV ({activeList.length})</span>
+          <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A]" />
+          <span>
+            Unduh Excel (
+            <span className="font-mono tabular-nums">{activeList.length}</span>)
+          </span>
         </button>
       </div>
 

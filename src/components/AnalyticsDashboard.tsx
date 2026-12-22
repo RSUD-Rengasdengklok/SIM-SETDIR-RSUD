@@ -9,12 +9,20 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, ArrowUpRight, Layers, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  FileSpreadsheet,
+  Layers,
+  ShieldAlert,
+} from 'lucide-react';
 import { STAGE_META, UnitRequest } from '../types';
+import { exportAnalyticsToExcel } from '../utils/excelExport';
 
 interface AnalyticsDashboardProps {
   requests: UnitRequest[];
   onSelectRequest: (req: UnitRequest) => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 const CHART_COLORS = ['#3D5552', '#CA9A24', '#14A89A', '#1985A1', '#6D8A86', '#C83E3B'];
@@ -22,6 +30,7 @@ const CHART_COLORS = ['#3D5552', '#CA9A24', '#14A89A', '#1985A1', '#6D8A86', '#C
 export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   requests,
   onSelectRequest,
+  onExportSuccess,
 }) => {
   const categoryData = useMemo(() => {
     const map = new Map<string, number>();
@@ -142,7 +151,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#1E2F2D]">
             Analitik &amp; Evaluasi Kebijakan Strategis
@@ -151,8 +160,24 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             Pemetaan klaster kendala lintas instalasi, rasio kepatuhan validasi bidang, dan agenda keputusan prioritas Direktur.
           </p>
         </div>
-        <div className="text-xs font-mono tabular-nums text-[#516663] bg-white px-3.5 py-2 rounded-xl border border-[#DCE6E4]">
-          Basis Analisis: {requests.length} laporan unit
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="text-xs font-mono tabular-nums text-[#516663] bg-white px-3.5 py-2 rounded-xl border border-[#DCE6E4] whitespace-nowrap">
+            Basis Analisis: {requests.length} laporan unit
+          </div>
+          <button
+            type="button"
+            disabled={requests.length === 0}
+            onClick={() => {
+              const count = exportAnalyticsToExcel(requests);
+              onExportSuccess?.(
+                `Rekap Analitik Kebijakan (${count} laporan, 7 sheet) berhasil diunduh ke Excel (.xlsx).`
+              );
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A]" />
+            <span>Unduh Excel Analitik</span>
+          </button>
         </div>
       </div>
 

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  FileSpreadsheet,
   MapPin,
   Monitor,
   Plus,
@@ -33,6 +34,10 @@ import {
   UserAccount,
 } from '../types';
 import { canManageRooms } from '../utils/rbac';
+import {
+  exportMeetingRoomsToExcel,
+  exportRoomBookingsToExcel,
+} from '../utils/excelExport';
 
 export interface RoomBookingFormPayload {
   roomId: string;
@@ -61,6 +66,7 @@ interface RoomBookingModuleProps {
   onDeleteRoom: (roomId: string) => Promise<boolean>;
   onSeedDefaultRooms: () => Promise<void>;
   onOpenTvMonitor: () => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 type BookingSubTab = 'harian' | 'mingguan' | 'saya' | 'kelola_ruangan';
@@ -187,6 +193,7 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
   onDeleteRoom,
   onSeedDefaultRooms,
   onOpenTvMonitor,
+  onExportSuccess,
 }) => {
   const isRoomAdmin = canManageRooms(currentUser.role);
   const todayIso = getTodayIsoDate();
@@ -626,6 +633,53 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
     }
   };
 
+  const weeklyFlatBookings = useMemo(
+    () => weekDays.flatMap((iso) => weeklyBookingsByDate[iso] || []),
+    [weekDays, weeklyBookingsByDate]
+  );
+
+  const activeExportCount =
+    activeTab === 'harian'
+      ? dailyBookings.length
+      : activeTab === 'mingguan'
+      ? weeklyFlatBookings.length
+      : activeTab === 'saya'
+      ? myFilteredBookings.length
+      : rooms.length;
+
+  const handleExportCurrentTabExcel = () => {
+    if (activeTab === 'kelola_ruangan') {
+      const count = exportMeetingRoomsToExcel(rooms);
+      onExportSuccess?.(
+        `Daftar Master Ruangan (${count} ruangan) berhasil diunduh ke Excel (.xlsx).`
+      );
+      return;
+    }
+    if (activeTab === 'harian') {
+      const count = exportRoomBookingsToExcel(dailyBookings, `Harian_${selectedDate}`);
+      onExportSuccess?.(
+        `Jadwal Ruangan Harian ${selectedDate} (${count} agenda) berhasil diunduh ke Excel (.xlsx).`
+      );
+      return;
+    }
+    if (activeTab === 'mingguan') {
+      const count = exportRoomBookingsToExcel(
+        weeklyFlatBookings,
+        `Mingguan_${weekDays[0] || selectedDate}`
+      );
+      onExportSuccess?.(
+        `Jadwal Ruangan Mingguan (${count} agenda) berhasil diunduh ke Excel (.xlsx).`
+      );
+      return;
+    }
+    const scopeLabel =
+      myBookingsScope === 'mine' || !isRoomAdmin ? 'Booking_Saya' : 'Semua_Booking';
+    const count = exportRoomBookingsToExcel(myFilteredBookings, scopeLabel);
+    onExportSuccess?.(
+      `Rekap Booking Ruangan (${count} baris) berhasil diunduh ke Excel (.xlsx).`
+    );
+  };
+
   const isViewingToday = selectedDate === todayIso;
   const nowLinePct =
     nowMinutes >= TIMELINE_START_MIN && nowMinutes <= TIMELINE_END_HOUR * 60
@@ -646,6 +700,19 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={activeExportCount === 0}
+            onClick={handleExportCurrentTabExcel}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+            <span>
+              Unduh Excel (
+              <span className="font-mono tabular-nums">{activeExportCount}</span>)
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenTvMonitor}

@@ -2202,6 +2202,7 @@ export default function App() {
                     onOpenNewModal={() =>
                       canSubmitRequest(currentUser.role) && setNewRequestModalOpen(true)
                     }
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2213,6 +2214,7 @@ export default function App() {
                     currentUserName={currentUser.namaLengkap}
                     onSelectRequest={(req) => setSelectedRequestId(req.id)}
                     onSecretaryTriage={handleSecretaryTriage}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2230,6 +2232,7 @@ export default function App() {
                   <AnalyticsDashboard
                     requests={visibleRequests}
                     onSelectRequest={(req) => setSelectedRequestId(req.id)}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2244,6 +2247,7 @@ export default function App() {
                     }
                     onDeleteArchive={handleDeleteArchive}
                     onSelectRequest={(req) => setSelectedRequestId(req.id)}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2255,6 +2259,7 @@ export default function App() {
                     onCreateLetter={handleCreateLetterLog}
                     onCompleteHandover={handleCompleteLetterHandover}
                     onDeleteLetter={handleDeleteLetterLog}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2273,6 +2278,7 @@ export default function App() {
                     onDeleteRoom={handleDeleteMeetingRoom}
                     onSeedDefaultRooms={handleSeedDefaultMeetingRooms}
                     onOpenTvMonitor={() => setRoomMonitorMode(true)}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2325,6 +2331,7 @@ export default function App() {
                     onAddMasterUnit={handleAddMasterUnit}
                     onUpdateMasterUnit={handleUpdateMasterUnit}
                     onDeleteMasterUnit={handleDeleteMasterUnit}
+                    onExportSuccess={showToast}
                   />
                 )}
 
@@ -2332,6 +2339,12 @@ export default function App() {
                   <BackupSecurityModule
                     requests={visibleRequests}
                     archives={visibleArchives}
+                    letterLogs={visibleLetterLogs}
+                    roomBookings={roomBookings}
+                    meetingRooms={meetingRooms}
+                    masterUnits={masterUnits}
+                    accounts={canManageUsers(currentUser.role) ? accounts : undefined}
+                    currentUser={currentUser}
                     snapshots={snapshots}
                     config={backupConfig}
                     onUpdateConfig={(cfg) =>
@@ -2345,6 +2358,7 @@ export default function App() {
                       canModifyBackups(currentUser.role) &&
                       void handleSeedInitialCSVToFirestore(true)
                     }
+                    onExportSuccess={showToast}
                   />
                 )}
 

@@ -15,13 +15,28 @@ import {
   ArchiveDocument,
   BackupConfig,
   BackupSnapshot,
+  LetterLog,
+  MasterUnit,
+  MeetingRoom,
+  ROLES,
+  RoomBooking,
   UnitRequest,
+  UserAccount,
 } from '../types';
-import { serializeRequestsToCSV } from '../utils/csvParser';
+import {
+  exportAllRecapsWorkbookToExcel,
+  exportRequestsToExcel,
+} from '../utils/excelExport';
 
 interface BackupSecurityModuleProps {
   requests: UnitRequest[];
   archives: ArchiveDocument[];
+  letterLogs: LetterLog[];
+  roomBookings: RoomBooking[];
+  meetingRooms: MeetingRoom[];
+  masterUnits: MasterUnit[];
+  accounts?: UserAccount[];
+  currentUser: UserAccount;
   snapshots: BackupSnapshot[];
   config: BackupConfig;
   onUpdateConfig: (next: BackupConfig) => void;
@@ -30,11 +45,18 @@ interface BackupSecurityModuleProps {
   onDeleteSnapshot: (id: string) => void;
   onImportCSV: (csvText: string, filename: string) => void;
   onResetDefaultCSV: () => void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 export const BackupSecurityModule: React.FC<BackupSecurityModuleProps> = ({
   requests,
   archives,
+  letterLogs,
+  roomBookings,
+  meetingRooms,
+  masterUnits,
+  accounts,
+  currentUser,
   snapshots,
   config,
   onUpdateConfig,
@@ -43,18 +65,37 @@ export const BackupSecurityModule: React.FC<BackupSecurityModuleProps> = ({
   onDeleteSnapshot,
   onImportCSV,
   onResetDefaultCSV,
+  onExportSuccess,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleExportCSV = () => {
-    const csv = serializeRequestsToCSV(requests);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `SIM-SETDIR_RSUD_Rekap_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const includeAccountsSheet = Boolean(accounts && accounts.length > 0);
+  const masterSheetCount = includeAccountsSheet ? 10 : 9;
+
+  const handleExportAllRecapsExcel = () => {
+    const roleLabel =
+      ROLES.find((r) => r.id === currentUser.role)?.label ?? currentUser.role;
+    const { totalRows, sheetCount } = exportAllRecapsWorkbookToExcel({
+      requests,
+      archives,
+      letterLogs,
+      roomBookings,
+      meetingRooms,
+      masterUnits,
+      accounts: includeAccountsSheet ? accounts : undefined,
+      exportedBy: currentUser.namaLengkap,
+      roleLabel,
+    });
+    onExportSuccess?.(
+      `Rekap Lengkap RSUD (${sheetCount} sheet, ${totalRows} data) berhasil diunduh ke Excel (.xlsx).`
+    );
+  };
+
+  const handleExportRequestsExcel = () => {
+    const count = exportRequestsToExcel(requests, 'Semua_Pengajuan');
+    onExportSuccess?.(
+      `Rekap Pengajuan Unit (${count} baris) berhasil diunduh ke Excel (.xlsx).`
+    );
   };
 
   const handleExportJSON = (snapshot?: BackupSnapshot) => {
@@ -188,41 +229,67 @@ export const BackupSecurityModule: React.FC<BackupSecurityModuleProps> = ({
         <section className="bg-white rounded-[22px] p-6 space-y-4 flex flex-col justify-between">
           <div>
             <h2 className="text-sm font-bold text-[#1E2F2D]">
-              Ekspor Laporan &amp; Sinkronisasi CSV Google Forms
+              Ekspor Rekap Excel (.xlsx) &amp; Sinkronisasi Data
             </h2>
             <p className="text-xs text-[#7B8E8B] mt-0.5">
-              Unduh rekap terbaru untuk rapat Direktur atau unggah berkas CSV baru hasil ekspor Google Sheets rumah sakit.
+              Unduh seluruh rekap operasional RSUD dalam satu berkas Excel multi-sheet yang rapi atau ekspor cadangan JSON utuh.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-3">
+            {/* Master Multi-Sheet Excel Export */}
             <button
               type="button"
-              onClick={handleExportCSV}
-              className="p-4 border border-[#DCE6E4] rounded-2xl text-left hover:border-[#CA9A24] hover:bg-[#FBF5E6]/40 transition-colors cursor-pointer"
+              onClick={handleExportAllRecapsExcel}
+              className="w-full p-4 bg-[#3D5552] hover:bg-[#2E423F] text-white rounded-2xl text-left transition-colors cursor-pointer"
             >
-              <div className="flex items-center gap-2 text-xs font-bold text-[#1E2F2D]">
-                <FileSpreadsheet className="w-4 h-4 text-[#CA9A24]" />
-                <span>Ekspor CSV (Excel / Sheets)</span>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  <FileSpreadsheet className="w-4 h-4 text-[#F4C74E] shrink-0" />
+                  <span>Unduh Semua Rekap RSUD (.xlsx Multi-Sheet)</span>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums font-bold text-[#F4C74E] whitespace-nowrap shrink-0">
+                  {masterSheetCount} Sheet
+                </span>
               </div>
-              <p className="text-[11px] text-[#516663] mt-1.5 leading-relaxed">
-                Format UTF-8 BOM berisi {requests.length} baris lengkap dengan validasi &amp; disposisi.
+              <p className="text-[11px] text-[#DCE7E6] mt-1.5 leading-relaxed">
+                Mencakup Ringkasan, Pengajuan ({requests.length}), Analitik, Arsip ({archives.length}), Ekspedisi Surat ({letterLogs.length}), Booking Ruangan ({roomBookings.length}), Master Ruangan ({meetingRooms.length}), Master Unit ({masterUnits.length})
+                {includeAccountsSheet && accounts
+                  ? `, dan Daftar Akun (${accounts.length}, tanpa sandi)`
+                  : ''}.
               </p>
             </button>
 
-            <button
-              type="button"
-              onClick={() => handleExportJSON()}
-              className="p-4 border border-[#DCE6E4] rounded-2xl text-left hover:border-[#3D5552] hover:bg-[#F4F7F6] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2 text-xs font-bold text-[#1E2F2D]">
-                <FileJson className="w-4 h-4 text-[#3D5552]" />
-                <span>Ekspor Cadangan JSON Utuh</span>
-              </div>
-              <p className="text-[11px] text-[#516663] mt-1.5 leading-relaxed">
-                Mencakup seluruh pengajuan, riwayat audit trail, dan {archives.length} arsip digital.
-              </p>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={requests.length === 0}
+                onClick={handleExportRequestsExcel}
+                className="p-4 border border-[#DCE6E4] rounded-2xl text-left hover:border-[#CA9A24] hover:bg-[#FBF5E6]/40 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-[#1E2F2D]">
+                  <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+                  <span>Ekspor Pengajuan (.xlsx)</span>
+                </div>
+                <p className="text-[11px] text-[#516663] mt-1.5 leading-relaxed">
+                  Berisi {requests.length} baris pengajuan unit lengkap dengan validasi &amp; disposisi.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleExportJSON()}
+                className="p-4 border border-[#DCE6E4] rounded-2xl text-left hover:border-[#3D5552] hover:bg-[#F4F7F6] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-[#1E2F2D]">
+                  <FileJson className="w-4 h-4 text-[#3D5552]" />
+                  <span>Ekspor Cadangan JSON Utuh</span>
+                </div>
+                <p className="text-[11px] text-[#516663] mt-1.5 leading-relaxed">
+                  Mencakup seluruh pengajuan, riwayat audit trail, dan {archives.length} arsip digital.
+                </p>
+              </button>
+            </div>
           </div>
 
           <div className="pt-3 border-t border-[#E6EEEC] flex flex-wrap items-center justify-between gap-2">

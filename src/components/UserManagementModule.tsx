@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Edit3,
+  FileSpreadsheet,
   GitBranch,
   KeyRound,
   Layers,
@@ -43,6 +44,10 @@ import {
   BulkPasswordManagerPanel,
   BulkPasswordMode,
 } from './BulkPasswordManagerPanel';
+import {
+  exportAccountsToExcel,
+  exportMasterUnitsToExcel,
+} from '../utils/excelExport';
 
 export interface CreateAccountResult {
   error?: string;
@@ -93,6 +98,7 @@ interface UserManagementModuleProps {
     updates: Omit<MasterUnit, 'id'>
   ) => Promise<void> | void;
   onDeleteMasterUnit: (unitId: string) => Promise<void> | void;
+  onExportSuccess?: (msg: string) => void;
 }
 
 export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
@@ -113,6 +119,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   onAddMasterUnit,
   onUpdateMasterUnit,
   onDeleteMasterUnit,
+  onExportSuccess,
 }) => {
   const [activeTab, setActiveTab] = useState<
     'akun' | 'kelola_sandi' | 'struktur_unit'
@@ -650,6 +657,26 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             <>
               <button
                 type="button"
+                disabled={filteredAccounts.length === 0}
+                onClick={() => {
+                  const count = exportAccountsToExcel(filteredAccounts);
+                  onExportSuccess?.(
+                    `Daftar Akun RSUD (${count} akun, tanpa kata sandi) berhasil diunduh ke Excel (.xlsx).`
+                  );
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+                <span>
+                  Unduh Excel (
+                  <span className="font-mono tabular-nums">
+                    {filteredAccounts.length}
+                  </span>
+                  )
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('kelola_sandi')}
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552]/50 transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -680,17 +707,39 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               </button>
             </>
           ) : activeTab === 'struktur_unit' ? (
-            <button
-              type="button"
-              onClick={() => {
-                setUnitFormError(null);
-                setShowAddUnitModal(true);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4 text-[#F4C74E]" />
-              <span>Tambah Unit / Instalasi Baru</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={filteredMasterUnits.length === 0}
+                onClick={() => {
+                  const count = exportMasterUnitsToExcel(filteredMasterUnits);
+                  onExportSuccess?.(
+                    `Daftar Master Unit (${count} unit) berhasil diunduh ke Excel (.xlsx).`
+                  );
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#16A34A]" />
+                <span>
+                  Unduh Excel (
+                  <span className="font-mono tabular-nums">
+                    {filteredMasterUnits.length}
+                  </span>
+                  )
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnitFormError(null);
+                  setShowAddUnitModal(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 text-[#F4C74E]" />
+                <span>Tambah Unit / Instalasi Baru</span>
+              </button>
+            </>
           ) : (
             <button
               type="button"
