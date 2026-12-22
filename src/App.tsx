@@ -7,7 +7,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   onAuthStateChanged,
   sendPasswordResetEmail,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   User as FirebaseUser,
@@ -71,9 +70,12 @@ import {
 import { INITIAL_ARCHIVES } from './data/initialArchives';
 import {
   auth,
+  createCleanStaffAuthAccount,
   createStaffAuthAccount,
+  deleteStaffAuthAccountWithPassword,
   formatFirebaseAuthError,
   googleProvider,
+  signInStaffWithPassword,
   toStaffEmail,
   updateStaffPasswordWithOldPassword,
 } from './firebase';
@@ -619,14 +621,13 @@ export default function App() {
     [firebaseUser, currentUser, requests.length, backupConfig.maxSnapshots, showToast]
   );
 
-  // Auth Handlers (Firebase Auth: Username/Password + Google)
+  // Auth Handlers (Firebase Auth: Multi-domain Username/Password + Google)
   const handleLoginWithPassword = async (
     usernameOrEmail: string,
     password: string
   ): Promise<LoginResult> => {
     try {
-      const email = toStaffEmail(usernameOrEmail);
-      await signInWithEmailAndPassword(auth, email, password);
+      await signInStaffWithPassword(usernameOrEmail, password);
       setActiveNav('ikhtisar');
       setSelectedRequestId(null);
       return {};
@@ -1158,7 +1159,8 @@ export default function App() {
   const handleRecoverForgottenAccount = async (
     account: UserAccount,
     newUsername: string,
-    newPassword: string
+    newPassword: string,
+    useCleanDomain = true
   ): Promise<BulkPasswordActionResult> => {
     if (!currentUser || !canManageUsers(currentUser.role)) {
       return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
@@ -1174,10 +1176,14 @@ export default function App() {
       return { error: 'Username baru minimal 3 karakter.' };
     }
     try {
-      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
-        cleanNewUsername,
-        newPassword
-      );
+      const { uid: newUid, email: newEmail } = useCleanDomain
+        ? await createCleanStaffAuthAccount(
+            cleanNewUsername,
+            newPassword,
+            account.email
+          )
+        : await createStaffAuthAccount(cleanNewUsername, newPassword);
+
       await createUserProfileInFirestore(newUid, {
         username: cleanNewUsername,
         email: newEmail,
@@ -1200,12 +1206,80 @@ export default function App() {
           : '';
       if (code === 'auth/email-already-in-use') {
         return {
-          error:
-            cleanNewUsername === account.username.toLowerCase()
-              ? `Email lama @${cleanNewUsername} masih ada di Firebase Auth. Hapus dulu di Console atau gunakan username baru (mis. ${cleanNewUsername}2).`
-              : `Username @${cleanNewUsername} sudah terpakai di Firebase Auth. Pilih username lain.`,
+          error: useCleanDomain
+            ? `Semua domain internal untuk @${cleanNewUsername} sudah terpakai di Firebase Auth.`
+            : `Email @${cleanNewUsername} masih ada di Firebase Auth. Pilih opsi Domain Internal Bersih atau hapus dulu di Console.`,
         };
       }
+      return { error: formatFirebaseAuthError(err).message };
+    }
+  };
+
+  const handleCleanNumberedAccount = async (
+    account: UserAccount,
+    cleanUsername: string,
+    currentOldPassword: string,
+    targetNewPassword: string
+  ): Promise<BulkPasswordActionResult> => {
+    if (!currentUser || !canManageUsers(currentUser.role)) {
+      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
+    }
+    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
+      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat dimigrasi secara massal.' };
+    }
+    const normalizedTarget = cleanUsername
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
+    if (normalizedTarget.length < 3) {
+      return { error: 'Username bersih tujuan minimal 3 karakter.' };
+    }
+
+    const oldAuthEmail = account.email || toStaffEmail(account.username);
+
+    try {
+      // 1. Create clean number-free Firebase Auth user on clean internal domain
+      const { uid: newUid, email: newEmail } = await createCleanStaffAuthAccount(
+        normalizedTarget,
+        targetNewPassword,
+        oldAuthEmail
+      );
+
+      // 2. Copy exact RBAC profile & scopes to new Firestore user doc
+      await createUserProfileInFirestore(newUid, {
+        username: normalizedTarget,
+        email: newEmail,
+        namaLengkap: account.namaLengkap,
+        jabatan: account.jabatan,
+        role: account.role,
+        unitScope: account.unitScope,
+        bidangScope: account.bidangScope,
+        seksiScope: account.seksiScope || 'ALL',
+        active: true,
+      });
+
+      // 3. Remove old Firestore profile doc so no duplicate profile remains
+      if (account.id !== newUid) {
+        await deleteUserProfileInFirestore(account.id);
+      }
+
+      // 4. Automatically delete old numbered Firebase Auth account (e.g. zea2)
+      try {
+        await deleteStaffAuthAccountWithPassword(oldAuthEmail, currentOldPassword);
+        return {
+          newUsername: normalizedTarget,
+          newEmail,
+          oldAuthDeleted: true,
+        };
+      } catch {
+        return {
+          newUsername: normalizedTarget,
+          newEmail,
+          oldAuthDeleted: false,
+          warning: `Akun bersih @${normalizedTarget} aktif, namun hapus otomatis @${account.username} di Auth gagal (sandi akun lama berbeda).`,
+        };
+      }
+    } catch (err) {
       return { error: formatFirebaseAuthError(err).message };
     }
   };
@@ -1954,6 +2028,7 @@ export default function App() {
                     onSendPasswordReset={handleSendPasswordReset}
                     onBulkUpdateWithOldPassword={handleBulkUpdateWithOldPassword}
                     onRecoverForgottenAccount={handleRecoverForgottenAccount}
+                    onCleanNumberedAccount={handleCleanNumberedAccount}
                     onBulkPasswordFinish={(
                       mode: BulkPasswordMode,
                       successCount: number,
@@ -1961,13 +2036,15 @@ export default function App() {
                     ) => {
                       if (successCount > 0) {
                         const verb =
-                          mode === 'recover_forgotten'
-                            ? 'dipulihkan & diterbitkan ulang'
+                          mode === 'clean_numbered'
+                            ? 'dikembalikan ke username tanpa angka'
+                            : mode === 'recover_forgotten'
+                            ? 'dipulihkan tanpa angka'
                             : 'diperbarui kata sandinya';
                         showToast(
                           failedCount > 0
                             ? `${successCount} akun berhasil ${verb} (${failedCount} akun gagal — cek status di tabel).`
-                            : `${successCount} akun berhasil ${verb}. Silakan unduh atau salin kredensial baru.`
+                            : `${successCount} akun berhasil ${verb}. Silakan unduh atau salin kredensial terbaru.`
                         );
                       } else if (failedCount > 0) {
                         showToast(

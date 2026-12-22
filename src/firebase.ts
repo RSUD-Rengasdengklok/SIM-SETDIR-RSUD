@@ -2,6 +2,7 @@ import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
   Auth,
   createUserWithEmailAndPassword,
+  deleteUser,
   EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
@@ -18,6 +19,18 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'chandramuhammadk@gmail.com';
 export const STAFF_EMAIL_DOMAIN = 'simsetdir.rsud.local';
+export const STAFF_CLEAN_EMAIL_DOMAIN = 'pegawai.simsetdir.rsud.local';
+export const STAFF_CLEAN_FALLBACK_DOMAINS = [
+  'pegawai.simsetdir.rsud.local',
+  'staf.simsetdir.rsud.local',
+  'akun.simsetdir.rsud.local',
+] as const;
+export const STAFF_LOGIN_DOMAINS = [
+  'pegawai.simsetdir.rsud.local',
+  'simsetdir.rsud.local',
+  'staf.simsetdir.rsud.local',
+  'akun.simsetdir.rsud.local',
+] as const;
 
 export const app: FirebaseApp = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -100,6 +113,70 @@ export function toStaffEmail(usernameOrEmail: string): string {
   return `${sanitized}@${STAFF_EMAIL_DOMAIN}`;
 }
 
+export function toStaffEmailWithDomain(
+  usernameOrEmail: string,
+  domain: string
+): string {
+  const clean = usernameOrEmail.trim().toLowerCase();
+  if (clean.includes('@')) return clean;
+  const sanitized = clean.replace(/[^a-z0-9._-]/g, '');
+  return `${sanitized}@${domain}`;
+}
+
+export function isInternalStaffEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  return STAFF_LOGIN_DOMAINS.some((domain) => lower.endsWith(`@${domain}`));
+}
+
+export function getStaffLoginCandidateEmails(usernameOrEmail: string): string[] {
+  const clean = usernameOrEmail.trim().toLowerCase();
+  if (!clean) return [];
+  if (clean.includes('@')) return [clean];
+  const sanitized = clean.replace(/[^a-z0-9._-]/g, '');
+  if (!sanitized) return [];
+  return STAFF_LOGIN_DOMAINS.map((domain) => `${sanitized}@${domain}`);
+}
+
+/**
+ * Transparently signs in an RSUD staff member using a short username (without @),
+ * checking clean internal domains first (@pegawai.simsetdir.rsud.local) and falling
+ * back to legacy (@simsetdir.rsud.local) and overflow internal domains.
+ */
+export async function signInStaffWithPassword(
+  usernameOrEmail: string,
+  password: string
+): Promise<void> {
+  const candidates = getStaffLoginCandidateEmails(usernameOrEmail);
+  if (candidates.length === 0) {
+    throw new Error('Masukkan username atau email yang valid.');
+  }
+
+  let lastCredentialErr: unknown = null;
+  for (const candidateEmail of candidates) {
+    try {
+      await signInWithEmailAndPassword(auth, candidateEmail, password);
+      return;
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        lastCredentialErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastCredentialErr || new Error('Username atau kata sandi tidak cocok.');
+}
+
 export function extractUsernameFromEmail(email: string | null | undefined): string {
   if (!email) return 'pegawai';
   const local = email.split('@')[0] || 'pegawai';
@@ -141,6 +218,95 @@ export async function createStaffAuthAccount(
       // ignore sign-out cleanup error
     }
     throw err;
+  }
+}
+
+/**
+ * Creates a clean, number-free staff Firebase Auth user by cycling through
+ * clean internal domains (@pegawai.simsetdir.rsud.local, @staf.simsetdir.rsud.local,
+ * @akun.simsetdir.rsud.local) whenever an earlier domain email is already occupied.
+ * Never logs out the primary Super Admin / Sekretaris session.
+ */
+export async function createCleanStaffAuthAccount(
+  username: string,
+  password: string,
+  excludeEmail?: string
+): Promise<{ uid: string; email: string }> {
+  const cleanUser = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  if (!cleanUser) {
+    throw new Error('Username tidak valid.');
+  }
+
+  const secondaryAuth = getSecondaryStaffAuth();
+  const normalizedExclude = (excludeEmail || '').trim().toLowerCase();
+  const domainQueue = STAFF_CLEAN_FALLBACK_DOMAINS.filter(
+    (d) => `${cleanUser}@${d}` !== normalizedExclude
+  );
+
+  let lastErr: unknown = null;
+  for (const domain of domainQueue) {
+    const email = `${cleanUser}@${domain}`;
+    try {
+      const credential = await createUserWithEmailAndPassword(
+        secondaryAuth,
+        email,
+        password
+      );
+      const uid = credential.user.uid;
+      await signOut(secondaryAuth);
+      return { uid, email };
+    } catch (err) {
+      try {
+        await signOut(secondaryAuth);
+      } catch {
+        // ignore cleanup error
+      }
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        lastErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw (
+    lastErr ||
+    new Error(
+      `Seluruh domain internal untuk @${cleanUser} sudah terpakai di Firebase Auth.`
+    )
+  );
+}
+
+/**
+ * Signs into a staff account on the isolated secondary Firebase Auth instance
+ * using its known current password and permanently deletes that Auth account.
+ * Used to automatically clean up old numbered accounts (e.g. zea2@simsetdir.rsud.local)
+ * right after migrating to a clean number-free email.
+ */
+export async function deleteStaffAuthAccountWithPassword(
+  emailOrUsername: string,
+  currentPassword: string
+): Promise<void> {
+  const email = toStaffEmail(emailOrUsername);
+  const secondaryAuth = getSecondaryStaffAuth();
+
+  try {
+    const credential = await signInWithEmailAndPassword(
+      secondaryAuth,
+      email,
+      currentPassword
+    );
+    await deleteUser(credential.user);
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore cleanup error
+    }
   }
 }
 

@@ -29,7 +29,11 @@ import {
   UserAccount,
   UserRole,
 } from '../types';
-import { FIREBASE_PROJECT_ID, STAFF_EMAIL_DOMAIN, toStaffEmail } from '../firebase';
+import {
+  FIREBASE_PROJECT_ID,
+  isInternalStaffEmail,
+  toStaffEmail,
+} from '../firebase';
 import {
   BulkAccountProvisionModal,
   buildBulkAccountCandidates,
@@ -68,7 +72,14 @@ interface UserManagementModuleProps {
   onRecoverForgottenAccount: (
     account: UserAccount,
     newUsername: string,
-    newPassword: string
+    newPassword: string,
+    useCleanDomain?: boolean
+  ) => Promise<BulkPasswordActionResult>;
+  onCleanNumberedAccount: (
+    account: UserAccount,
+    cleanUsername: string,
+    currentOldPassword: string,
+    targetNewPassword: string
   ) => Promise<BulkPasswordActionResult>;
   onBulkPasswordFinish?: (
     mode: BulkPasswordMode,
@@ -96,6 +107,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   onSendPasswordReset,
   onBulkUpdateWithOldPassword,
   onRecoverForgottenAccount,
+  onCleanNumberedAccount,
   onBulkPasswordFinish,
   onOpenSelfPasswordModal,
   onToggleActive,
@@ -374,9 +386,9 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     e.preventDefault();
     if (!resetTarget) return;
     const email = resetTarget.email || toStaffEmail(resetTarget.username);
-    if (email.endsWith(`@${STAFF_EMAIL_DOMAIN}`)) {
+    if (isInternalStaffEmail(email)) {
       setResetFeedback(
-        `Akun internal (@${resetTarget.username}) tidak terhubung kotak masuk email. Ubah sandi melalui Firebase Console → Authentication → Users → cari ${email}.`
+        `Akun internal (@${resetTarget.username}) tidak terhubung kotak masuk email. Gunakan tombol "Pulihkan / Reset di Tab Massal" untuk mengganti sandi atau memulihkan akun tanpa angka.`
       );
       return;
     }
@@ -741,6 +753,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
           currentUserId={currentUserId}
           onBulkUpdateWithOldPassword={onBulkUpdateWithOldPassword}
           onRecoverForgottenAccount={onRecoverForgottenAccount}
+          onCleanNumberedAccount={onCleanNumberedAccount}
           onSendPasswordReset={onSendPasswordReset}
           onBulkFinish={onBulkPasswordFinish}
           onOpenSelfPasswordModal={onOpenSelfPasswordModal}
