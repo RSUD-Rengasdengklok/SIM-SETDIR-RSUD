@@ -34,6 +34,11 @@ import {
   BulkAccountProvisionModal,
   buildBulkAccountCandidates,
 } from './BulkAccountProvisionModal';
+import {
+  BulkPasswordActionResult,
+  BulkPasswordManagerPanel,
+  BulkPasswordMode,
+} from './BulkPasswordManagerPanel';
 
 export interface CreateAccountResult {
   error?: string;
@@ -55,6 +60,22 @@ interface UserManagementModuleProps {
   ) => Promise<void> | void;
   onDeleteAccount: (userId: string) => Promise<void> | void;
   onSendPasswordReset: (email: string) => Promise<string | null>;
+  onBulkUpdateWithOldPassword: (
+    account: UserAccount,
+    oldPassword: string,
+    newPassword: string
+  ) => Promise<BulkPasswordActionResult>;
+  onRecoverForgottenAccount: (
+    account: UserAccount,
+    newUsername: string,
+    newPassword: string
+  ) => Promise<BulkPasswordActionResult>;
+  onBulkPasswordFinish?: (
+    mode: BulkPasswordMode,
+    successCount: number,
+    failedCount: number
+  ) => void;
+  onOpenSelfPasswordModal?: () => void;
   onToggleActive: (userId: string) => Promise<void> | void;
   onAddMasterUnit: (unit: Omit<MasterUnit, 'id'>) => Promise<void> | void;
   onUpdateMasterUnit: (
@@ -73,12 +94,18 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   onUpdateAccount,
   onDeleteAccount,
   onSendPasswordReset,
+  onBulkUpdateWithOldPassword,
+  onRecoverForgottenAccount,
+  onBulkPasswordFinish,
+  onOpenSelfPasswordModal,
   onToggleActive,
   onAddMasterUnit,
   onUpdateMasterUnit,
   onDeleteMasterUnit,
 }) => {
-  const [activeTab, setActiveTab] = useState<'akun' | 'struktur_unit'>('akun');
+  const [activeTab, setActiveTab] = useState<
+    'akun' | 'kelola_sandi' | 'struktur_unit'
+  >('akun');
   const [showBulkModal, setShowBulkModal] = useState(false);
 
   // Account list filter state
@@ -612,6 +639,14 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             <>
               <button
                 type="button"
+                onClick={() => setActiveTab('kelola_sandi')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552]/50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <KeyRound className="w-4 h-4 text-[#CA9A24]" />
+                <span>Reset Sandi Massal</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowBulkModal(true)}
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#1E2F2D] bg-[#FBF5E6] border border-[#CA9A24]/50 rounded-xl hover:bg-[#F5E8C3] transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -633,7 +668,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 <span>Tambah Akun Pengguna</span>
               </button>
             </>
-          ) : (
+          ) : activeTab === 'struktur_unit' ? (
             <button
               type="button"
               onClick={() => {
@@ -645,11 +680,20 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               <Plus className="w-4 h-4 text-[#F4C74E]" />
               <span>Tambah Unit / Instalasi Baru</span>
             </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('akun')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552]/50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-4 h-4 text-[#CA9A24]" />
+              <span>Kembali ke Daftar Akun</span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* Top Module Switcher: Daftar Akun vs Kelola Struktur & Master Unit */}
+      {/* Top Module Switcher: Daftar Akun vs Kelola & Reset Sandi Massal vs Struktur & Master Unit */}
       <div className="flex flex-wrap items-center gap-2 p-1.5 bg-white rounded-2xl border border-[#DCE6E4] w-fit">
         <button
           type="button"
@@ -662,6 +706,18 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         >
           <Users className="w-4 h-4 text-[#CA9A24]" />
           <span>Daftar Akun &amp; Hak Akses ({accounts.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('kelola_sandi')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer ${
+            activeTab === 'kelola_sandi'
+              ? 'bg-[#3D5552] text-white'
+              : 'text-[#516663] hover:text-[#1E2F2D]'
+          }`}
+        >
+          <KeyRound className="w-4 h-4 text-[#CA9A24]" />
+          <span>Kelola &amp; Reset Sandi Massal</span>
         </button>
         <button
           type="button"
@@ -679,7 +735,17 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         </button>
       </div>
 
-      {activeTab === 'akun' ? (
+      {activeTab === 'kelola_sandi' ? (
+        <BulkPasswordManagerPanel
+          accounts={accounts}
+          currentUserId={currentUserId}
+          onBulkUpdateWithOldPassword={onBulkUpdateWithOldPassword}
+          onRecoverForgottenAccount={onRecoverForgottenAccount}
+          onSendPasswordReset={onSendPasswordReset}
+          onBulkFinish={onBulkPasswordFinish}
+          onOpenSelfPasswordModal={onOpenSelfPasswordModal}
+        />
+      ) : activeTab === 'akun' ? (
         <>
           {/* Summary Strip */}
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -2248,13 +2314,23 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                   {resetFeedback}
                 </div>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setResetTarget(null)}
                   className="px-4 py-2 text-xs font-medium text-[#516663] border border-[#DCE6E4] rounded-xl cursor-pointer"
                 >
                   Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetTarget(null);
+                    setActiveTab('kelola_sandi');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] cursor-pointer"
+                >
+                  Pulihkan / Reset di Tab Massal
                 </button>
                 <button
                   type="submit"
@@ -2322,6 +2398,10 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         onClose={() => setShowBulkModal(false)}
         onCreateAccount={onAddAccount}
         onBulkFinish={onBulkAccountFinish}
+        onSwitchToBulkPassword={() => {
+          setShowBulkModal(false);
+          setActiveTab('kelola_sandi');
+        }}
       />
     </div>
   );

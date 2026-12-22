@@ -21,6 +21,7 @@ import {
   ClipboardPlus,
   Database,
   DatabaseBackup,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -74,6 +75,7 @@ import {
   formatFirebaseAuthError,
   googleProvider,
   toStaffEmail,
+  updateStaffPasswordWithOldPassword,
 } from './firebase';
 import {
   checkFirestoreSeedState,
@@ -118,6 +120,11 @@ import {
   CreateAccountResult,
   UserManagementModule,
 } from './components/UserManagementModule';
+import type {
+  BulkPasswordActionResult,
+  BulkPasswordMode,
+} from './components/BulkPasswordManagerPanel';
+import { ChangeOwnPasswordModal } from './components/ChangeOwnPasswordModal';
 import {
   SecretaryReviewModule,
   SecretaryTriagePayload,
@@ -346,6 +353,7 @@ export default function App() {
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [newRequestModalOpen, setNewRequestModalOpen] = useState(false);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -658,6 +666,7 @@ export default function App() {
     setSelectedRequestId(null);
     setNewRequestModalOpen(false);
     setNotifDrawerOpen(false);
+    setChangePasswordModalOpen(false);
     setMobileMenuOpen(false);
   };
 
@@ -1113,6 +1122,94 @@ export default function App() {
     }
   };
 
+  const handleBulkUpdateWithOldPassword = async (
+    account: UserAccount,
+    oldPassword: string,
+    newPassword: string
+  ): Promise<BulkPasswordActionResult> => {
+    if (!currentUser || !canManageUsers(currentUser.role)) {
+      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
+    }
+    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
+      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat diubah secara massal.' };
+    }
+    try {
+      const targetEmail = account.email || toStaffEmail(account.username);
+      await updateStaffPasswordWithOldPassword(targetEmail, oldPassword, newPassword);
+      return { newUsername: account.username, newEmail: targetEmail };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        return {
+          error: 'Sandi lama tidak cocok (gunakan Mode 1 Pulihkan Lupa Sandi Total).',
+        };
+      }
+      return { error: formatFirebaseAuthError(err).message };
+    }
+  };
+
+  const handleRecoverForgottenAccount = async (
+    account: UserAccount,
+    newUsername: string,
+    newPassword: string
+  ): Promise<BulkPasswordActionResult> => {
+    if (!currentUser || !canManageUsers(currentUser.role)) {
+      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
+    }
+    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
+      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat dipulihkan secara massal.' };
+    }
+    const cleanNewUsername = newUsername
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
+    if (cleanNewUsername.length < 3) {
+      return { error: 'Username baru minimal 3 karakter.' };
+    }
+    try {
+      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
+        cleanNewUsername,
+        newPassword
+      );
+      await createUserProfileInFirestore(newUid, {
+        username: cleanNewUsername,
+        email: newEmail,
+        namaLengkap: account.namaLengkap,
+        jabatan: account.jabatan,
+        role: account.role,
+        unitScope: account.unitScope,
+        bidangScope: account.bidangScope,
+        seksiScope: account.seksiScope || 'ALL',
+        active: true,
+      });
+      if (account.id !== newUid) {
+        await deleteUserProfileInFirestore(account.id);
+      }
+      return { newUsername: cleanNewUsername, newEmail };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          error:
+            cleanNewUsername === account.username.toLowerCase()
+              ? `Email lama @${cleanNewUsername} masih ada di Firebase Auth. Hapus dulu di Console atau gunakan username baru (mis. ${cleanNewUsername}2).`
+              : `Username @${cleanNewUsername} sudah terpakai di Firebase Auth. Pilih username lain.`,
+        };
+      }
+      return { error: formatFirebaseAuthError(err).message };
+    }
+  };
+
   const handleToggleAccountActive = async (userId: string) => {
     if (!currentUser || !canManageUsers(currentUser.role) || userId === currentUser.id) return;
     const target = accounts.find((a) => a.id === userId);
@@ -1489,16 +1586,26 @@ export default function App() {
               <div className="text-[11px] text-[#B8CBC8] font-mono truncate mt-0.5">
                 @{currentUser.username}
               </div>
-              {canManageUsers(currentUser.role) && (
+              <div className="mt-3 space-y-1.5">
+                {canManageUsers(currentUser.role) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('kelola_akun')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#CA9A24] hover:bg-[#B5871B] text-[11px] font-bold text-white shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Kelola &amp; Edit Akun</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setActiveNav('kelola_akun')}
-                  className="mt-3 w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#CA9A24] hover:bg-[#B5871B] text-[11px] font-bold text-white shadow-xs transition-colors cursor-pointer"
+                  onClick={() => setChangePasswordModalOpen(true)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/16 border border-white/15 text-[11px] font-semibold text-[#DCE7E6] hover:text-white transition-colors cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>Kelola &amp; Edit Akun</span>
+                  <KeyRound className="w-3.5 h-3.5 text-[#F4C74E]" />
+                  <span>Ganti Kata Sandi</span>
                 </button>
-              )}
+              </div>
             </div>
 
             {/* Curved Cutout Navigation (Strictly filtered by RBAC) */}
@@ -1615,7 +1722,18 @@ export default function App() {
                   })}
                 </nav>
               </div>
-              <div className="p-4 border-t border-white/10">
+              <div className="p-4 border-t border-white/10 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setChangePasswordModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-white/10 border border-white/15 text-xs font-semibold text-white"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#F4C74E]" />
+                  <span>Ganti Kata Sandi</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
@@ -1834,6 +1952,30 @@ export default function App() {
                     onUpdateAccount={handleUpdateAccount}
                     onDeleteAccount={handleDeleteAccount}
                     onSendPasswordReset={handleSendPasswordReset}
+                    onBulkUpdateWithOldPassword={handleBulkUpdateWithOldPassword}
+                    onRecoverForgottenAccount={handleRecoverForgottenAccount}
+                    onBulkPasswordFinish={(
+                      mode: BulkPasswordMode,
+                      successCount: number,
+                      failedCount: number
+                    ) => {
+                      if (successCount > 0) {
+                        const verb =
+                          mode === 'recover_forgotten'
+                            ? 'dipulihkan & diterbitkan ulang'
+                            : 'diperbarui kata sandinya';
+                        showToast(
+                          failedCount > 0
+                            ? `${successCount} akun berhasil ${verb} (${failedCount} akun gagal — cek status di tabel).`
+                            : `${successCount} akun berhasil ${verb}. Silakan unduh atau salin kredensial baru.`
+                        );
+                      } else if (failedCount > 0) {
+                        showToast(
+                          `${failedCount} akun gagal diproses. Periksa keterangan status pada masing-masing baris.`
+                        );
+                      }
+                    }}
+                    onOpenSelfPasswordModal={() => setChangePasswordModalOpen(true)}
                     onToggleActive={handleToggleAccountActive}
                     onAddMasterUnit={handleAddMasterUnit}
                     onUpdateMasterUnit={handleUpdateMasterUnit}
@@ -1915,6 +2057,18 @@ export default function App() {
             setSelectedRequestId(linkedReq.id);
           }
         }}
+      />
+
+      {/* Self-Service Password Change Modal (All Logged-in Staff) */}
+      <ChangeOwnPasswordModal
+        open={changePasswordModalOpen}
+        currentUser={currentUser}
+        onClose={() => setChangePasswordModalOpen(false)}
+        onSuccess={() =>
+          showToast(
+            `Kata sandi akun @${currentUser.username} berhasil diperbarui.`
+          )
+        }
       />
 
       {/* Transient Feedback Toast */}

@@ -46,6 +46,7 @@ interface BulkAccountProvisionModalProps {
     options?: { suppressToast?: boolean }
   ) => Promise<CreateAccountResult>;
   onBulkFinish?: (createdCount: number, failedCount: number) => void;
+  onSwitchToBulkPassword?: () => void;
 }
 
 const SEKSI_USERNAME_MAP: Record<string, { username: string; title: string }> = {
@@ -260,6 +261,7 @@ export const BulkAccountProvisionModal: React.FC<BulkAccountProvisionModalProps>
   onClose,
   onCreateAccount,
   onBulkFinish,
+  onSwitchToBulkPassword,
 }) => {
   const [rows, setRows] = useState<BulkAccountCandidate[]>([]);
   const [uniformPassword, setUniformPassword] = useState('Rsud2026!');
@@ -725,6 +727,30 @@ export const BulkAccountProvisionModal: React.FC<BulkAccountProvisionModalProps>
               </button>
             </div>
           </div>
+
+          {/* Guide Banner when all Kasi/Unit accounts already exist */}
+          {!isRunning && counts.readyCount === 0 && counts.createdRows.length === 0 && (
+            <div className="p-3.5 bg-[#FBF5E6] border border-[#CA9A24]/45 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#394E4B] space-y-0.5">
+                <div className="font-bold text-[#1E2F2D]">
+                  Seluruh akun bawaan sudah terdaftar — jendela ini khusus pembuatan akun baru.
+                </div>
+                <p>
+                  Tombol <strong>Pilih Semua</strong> tidak mencentang akun yang sudah ada. Untuk mereset atau memulihkan kata sandi akun aktif secara massal, gunakan tab <strong>Kelola &amp; Reset Sandi Massal</strong>.
+                </p>
+              </div>
+              {onSwitchToBulkPassword && (
+                <button
+                  type="button"
+                  onClick={onSwitchToBulkPassword}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#F4C74E]" />
+                  <span>Buka Kelola &amp; Reset Sandi Massal</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Live Progress Bar during execution */}
           {isRunning && (

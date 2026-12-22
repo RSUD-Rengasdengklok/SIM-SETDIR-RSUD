@@ -1,10 +1,15 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
+  Auth,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  reauthenticateWithCredential,
   signInAnonymously,
+  signInWithEmailAndPassword,
   signOut,
+  updatePassword,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -101,6 +106,13 @@ export function extractUsernameFromEmail(email: string | null | undefined): stri
   return local.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'pegawai';
 }
 
+function getSecondaryStaffAuth(): Auth {
+  const secondaryName = 'simsetdir-staff-provisioner';
+  const existingApp = getApps().find((a) => a.name === secondaryName);
+  const secondaryApp = existingApp || initializeApp(firebaseConfig, secondaryName);
+  return getAuth(secondaryApp);
+}
+
 /**
  * Provisions a new Firebase Auth Email/Password user using an isolated
  * secondary Firebase App instance so the currently signed-in Super Admin
@@ -111,10 +123,7 @@ export async function createStaffAuthAccount(
   password: string
 ): Promise<{ uid: string; email: string }> {
   const email = toStaffEmail(usernameOrEmail);
-  const secondaryName = 'simsetdir-staff-provisioner';
-  const existingApp = getApps().find((a) => a.name === secondaryName);
-  const secondaryApp = existingApp || initializeApp(firebaseConfig, secondaryName);
-  const secondaryAuth = getAuth(secondaryApp);
+  const secondaryAuth = getSecondaryStaffAuth();
 
   try {
     const credential = await createUserWithEmailAndPassword(
@@ -133,6 +142,67 @@ export async function createStaffAuthAccount(
     }
     throw err;
   }
+}
+
+/**
+ * Updates another staff user's password when their old password is known,
+ * running inside the isolated secondary Firebase App instance so the
+ * currently signed-in Super Admin or Sekretaris remains logged in.
+ */
+export async function updateStaffPasswordWithOldPassword(
+  usernameOrEmail: string,
+  oldPassword: string,
+  newPassword: string
+): Promise<void> {
+  const email = toStaffEmail(usernameOrEmail);
+  const secondaryAuth = getSecondaryStaffAuth();
+
+  try {
+    const credential = await signInWithEmailAndPassword(
+      secondaryAuth,
+      email,
+      oldPassword
+    );
+    await updatePassword(credential.user, newPassword);
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore sign-out cleanup error
+    }
+  }
+}
+
+/**
+ * Checks whether the currently signed-in Firebase user has an Email/Password
+ * provider attached (as opposed to Google SSO only).
+ */
+export function isCurrentUserPasswordProvider(): boolean {
+  const user = auth.currentUser;
+  if (!user) return false;
+  return user.providerData.some((p) => p.providerId === 'password');
+}
+
+/**
+ * Self-service password change for the currently signed-in Email/Password user.
+ * Re-authenticates with currentPassword before calling updatePassword.
+ */
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
+  }
+  if (!isCurrentUserPasswordProvider()) {
+    throw new Error(
+      'Akun Anda masuk menggunakan Google SSO. Ubah kata sandi langsung melalui pengaturan Akun Google Anda.'
+    );
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
 }
 
 export interface QrKioskAuthResult {
@@ -226,6 +296,12 @@ export function formatFirebaseAuthError(err: unknown): {
     return {
       message:
         'Terlalu banyak percobaan login gagal. Tunggu beberapa saat lalu coba kembali.',
+    };
+  }
+  if (code === 'auth/requires-recent-login') {
+    return {
+      message:
+        'Demi keamanan, silakan keluar lalu masuk kembali terlebih dahulu sebelum mengganti kata sandi.',
     };
   }
   return {
