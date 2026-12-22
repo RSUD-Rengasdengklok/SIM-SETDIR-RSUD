@@ -478,6 +478,25 @@ service cloud.firestore {
         );
     }
 
+    function isValidAccountCredential(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'email', 'passwordValue',
+          'updatedAtLabel', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'email', 'passwordValue',
+          'updatedAtLabel', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 64 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.passwordValue is string && data.passwordValue.size() >= 6 && data.passwordValue.size() <= 128 &&
+        data.updatedAtLabel is string && data.updatedAtLabel.size() <= 40 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // REQUEST & LETTER ACCESS HELPERS
     // =========================================================================
@@ -518,12 +537,21 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isAdminOrSecretary() &&
-            (incoming().role != 'SUPER_ADMIN' || existing().role == 'SUPER_ADMIN' || isSuperAdmin()) &&
+          // Action 1: Super Admin full profile + username/email management
+          (isSuperAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'email', 'namaLengkap', 'jabatan', 'role',
               'unitScope', 'bidangScope', 'seksiScope', 'active', 'updatedAt'
             ])) ||
+          // Action 2: Sekretaris manages non-credential profile & role fields of non-SUPER_ADMIN staff
+          (isAdminOrSecretary() &&
+            existing().role != 'SUPER_ADMIN' &&
+            incoming().role != 'SUPER_ADMIN' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'jabatan', 'role',
+              'unitScope', 'bidangScope', 'seksiScope', 'active', 'updatedAt'
+            ])) ||
+          // Action 3: Staff updates own display name / title
           (isOwner(userId) && isActiveStaff() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['namaLengkap', 'jabatan', 'updatedAt']))
         );
@@ -892,6 +920,45 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(bookingId) && isAdminOrSecretary();
+    }
+
+    // =========================================================================
+    // COLLECTION 10: /accountCredentials/{userId} (SUPER-ADMIN-ONLY VAULT)
+    // =========================================================================
+    match /accountCredentials/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isSuperAdmin();
+      allow list: if isSignedIn() && isSuperAdmin() && existing().uid is string;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidAccountCredential(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          isAdminOrSecretary() ||
+          (isOwner(userId) && isActiveStaff())
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidAccountCredential(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'email', 'passwordValue', 'updatedAtLabel', 'updatedByUid', 'updatedAt'
+            ])) ||
+          (isOwner(userId) && isActiveStaff() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordValue', 'updatedAtLabel', 'updatedByUid', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && isSuperAdmin();
     }
   }
 }

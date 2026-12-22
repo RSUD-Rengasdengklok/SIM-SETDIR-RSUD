@@ -217,6 +217,44 @@ export async function updateStaffPasswordWithOldPassword(
 }
 
 /**
+ * Verifies a staff account's password on the isolated secondary Firebase Auth
+ * instance without disrupting the currently signed-in Super Admin session.
+ * Returns true if credentials are valid, false on invalid-credential/wrong-password,
+ * and rethrows rate-limit or network errors.
+ */
+export async function verifyStaffPassword(
+  usernameOrEmail: string,
+  password: string
+): Promise<boolean> {
+  const email = toStaffEmail(usernameOrEmail);
+  const secondaryAuth = getSecondaryStaffAuth();
+
+  try {
+    await signInWithEmailAndPassword(secondaryAuth, email, password);
+    return true;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return false;
+    }
+    throw err;
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore sign-out cleanup error
+    }
+  }
+}
+
+/**
  * Checks whether the currently signed-in Firebase user has an Email/Password
  * provider attached (as opposed to Google SSO only).
  */

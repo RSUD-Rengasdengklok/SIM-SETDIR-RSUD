@@ -876,12 +876,70 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AccountCredential": {
+      "title": "AccountCredential",
+      "description": "Brankas kredensial terisolasi khusus Super Admin untuk melihat (ikon mata) serta menyinkronkan perubahan username dan kata sandi akun internal pegawai RSUD.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "passwordValue": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "updatedAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedByUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "passwordValue",
+        "updatedAtLabel",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Profil akun & hak akses RBAC pegawai RSUD. Hanya pemilik atau Super Admin/Sekretaris yang dapat membaca; hanya Super Admin/Sekretaris (atau bootstrap owner email terverifikasi) yang dapat menulis."
+      "description": "Profil akun & hak akses RBAC pegawai RSUD. Hanya pemilik atau Super Admin/Sekretaris yang dapat membaca; perubahan username & email dikunci khusus Super Admin."
+    },
+    "/accountCredentials/{userId}": {
+      "schema": { "$ref": "#/entities/AccountCredential" },
+      "description": "Brankas kredensial terisolasi: hanya Super Admin yang boleh membaca, mendaftar, atau menghapus; pegawai hanya dapat memperbarui catatan sandi miliknya saat ganti sandi mandiri."
     },
     "/requests/{requestId}": {
       "schema": { "$ref": "#/entities/UnitRequest" },

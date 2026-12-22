@@ -22,7 +22,7 @@ interface ChangeOwnPasswordModalProps {
   open: boolean;
   currentUser: UserAccount;
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: (newPassword: string) => void | Promise<void>;
 }
 
 export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
@@ -87,13 +87,13 @@ export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
     setSubmitting(true);
     try {
       await changeOwnPassword(oldPass, nextPass);
+      if (onSuccess) {
+        await onSuccess(nextPass);
+      }
       setSuccessDone(true);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      if (onSuccess) {
-        onSuccess();
-      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err

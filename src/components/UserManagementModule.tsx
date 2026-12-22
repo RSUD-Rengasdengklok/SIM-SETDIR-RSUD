@@ -1,13 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
   Check,
+  CheckCircle2,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   GitBranch,
   KeyRound,
   Layers,
+  Loader2,
+  Lock,
   Plus,
   Search,
   ShieldCheck,
@@ -35,15 +41,11 @@ import {
   isInternalStaffEmail,
   toStaffEmail,
 } from '../firebase';
+import type { AccountCredentialRecord } from '../services/firestoreService';
 import {
   BulkAccountProvisionModal,
   buildBulkAccountCandidates,
 } from './BulkAccountProvisionModal';
-import {
-  BulkPasswordActionResult,
-  BulkPasswordManagerPanel,
-  BulkPasswordMode,
-} from './BulkPasswordManagerPanel';
 import {
   exportAccountsToExcel,
   exportMasterUnitsToExcel,
@@ -54,10 +56,37 @@ export interface CreateAccountResult {
   needsEmailPasswordEnable?: boolean;
 }
 
+export interface UpdateAccountPayload {
+  username: string;
+  email?: string;
+  namaLengkap: string;
+  jabatan: string;
+  role: UserRole;
+  unitScope: string;
+  bidangScope: string;
+  seksiScope: string;
+  active: boolean;
+  currentPasswordInput?: string;
+  newPassword?: string;
+  syncCurrentPasswordToVault?: boolean;
+}
+
+export interface UpdateAccountResult {
+  error?: string;
+  warning?: string;
+}
+
+export interface SyncUniformPasswordResult {
+  syncedCount?: number;
+  error?: string;
+}
+
 interface UserManagementModuleProps {
   accounts: UserAccount[];
   masterUnits: MasterUnit[];
   currentUserId: string;
+  currentUserRole: UserRole;
+  credentialsByUid?: Record<string, AccountCredentialRecord>;
   onAddAccount: (
     account: Omit<UserAccount, 'id' | 'createdAt'>,
     options?: { suppressToast?: boolean }
@@ -65,31 +94,14 @@ interface UserManagementModuleProps {
   onBulkAccountFinish?: (createdCount: number, failedCount: number) => void;
   onUpdateAccount: (
     userId: string,
-    updates: Omit<UserAccount, 'id' | 'createdAt' | 'password'>
-  ) => Promise<void> | void;
+    updates: UpdateAccountPayload
+  ) => Promise<UpdateAccountResult>;
+  onSyncUniformPassword?: (
+    uniformPassword: string,
+    targetUids: string[],
+    sampleUid: string
+  ) => Promise<SyncUniformPasswordResult>;
   onDeleteAccount: (userId: string) => Promise<void> | void;
-  onSendPasswordReset: (email: string) => Promise<string | null>;
-  onBulkUpdateWithOldPassword: (
-    account: UserAccount,
-    oldPassword: string,
-    newPassword: string
-  ) => Promise<BulkPasswordActionResult>;
-  onRecoverForgottenAccount: (
-    account: UserAccount,
-    newUsername: string,
-    newPassword: string
-  ) => Promise<BulkPasswordActionResult>;
-  onCleanNumberedAccount: (
-    account: UserAccount,
-    cleanUsername: string,
-    currentOldPassword: string,
-    targetNewPassword: string
-  ) => Promise<BulkPasswordActionResult>;
-  onBulkPasswordFinish?: (
-    mode: BulkPasswordMode,
-    successCount: number,
-    failedCount: number
-  ) => void;
   onOpenSelfPasswordModal?: () => void;
   onToggleActive: (userId: string) => Promise<void> | void;
   onAddMasterUnit: (unit: Omit<MasterUnit, 'id'>) => Promise<void> | void;
@@ -105,15 +117,13 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   accounts,
   masterUnits,
   currentUserId,
+  currentUserRole,
+  credentialsByUid = {},
   onAddAccount,
   onBulkAccountFinish,
   onUpdateAccount,
+  onSyncUniformPassword,
   onDeleteAccount,
-  onSendPasswordReset,
-  onBulkUpdateWithOldPassword,
-  onRecoverForgottenAccount,
-  onCleanNumberedAccount,
-  onBulkPasswordFinish,
   onOpenSelfPasswordModal,
   onToggleActive,
   onAddMasterUnit,
@@ -121,15 +131,15 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   onDeleteMasterUnit,
   onExportSuccess,
 }) => {
-  const [activeTab, setActiveTab] = useState<
-    'akun' | 'kelola_sandi' | 'struktur_unit'
-  >('akun');
+  const isSuperAdmin = currentUserRole === 'SUPER_ADMIN';
+  const [activeTab, setActiveTab] = useState<'akun' | 'struktur_unit'>('akun');
   const [showBulkModal, setShowBulkModal] = useState(false);
 
-  // Account list filter state
+  // Account list filter & credential reveal state
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [lastCreatedCred, setLastCreatedCred] = useState<{
     username: string;
     password: string;
@@ -137,12 +147,41 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     role: UserRole;
   } | null>(null);
 
+  // One-time Uniform Password Sync state for existing accounts (Super Admin only)
+  const [uniformSyncPassword, setUniformSyncPassword] = useState('');
+  const [showUniformSyncPass, setShowUniformSyncPass] = useState(false);
+  const [selectedSampleUid, setSelectedSampleUid] = useState('');
+  const [syncingUniform, setSyncingUniform] = useState(false);
+  const [uniformSyncError, setUniformSyncError] = useState<string | null>(null);
+  const [uniformSyncSuccess, setUniformSyncSuccess] = useState<string | null>(null);
+
   const unitNames = masterUnits.map((u) => u.namaUnit);
   const defaultUnitName = unitNames[0] || 'Instalasi Gawat Darurat (IGD)';
   const existingSuperAdmin = accounts.find((a) => a.role === 'SUPER_ADMIN');
   const pendingBulkCount = buildBulkAccountCandidates(masterUnits, accounts).filter(
     (c) => !c.alreadyExists
   ).length;
+
+  const unsyncedInternalAccounts = useMemo(() => {
+    if (!isSuperAdmin) return [];
+    return accounts.filter((acc) => {
+      if (acc.id === currentUserId || acc.role === 'SUPER_ADMIN') return false;
+      const email = acc.email || toStaffEmail(acc.username);
+      if (!isInternalStaffEmail(email)) return false;
+      const stored = credentialsByUid[acc.id]?.passwordValue;
+      return !stored || stored.length < 6;
+    });
+  }, [isSuperAdmin, accounts, currentUserId, credentialsByUid]);
+
+  const effectiveSampleUid = useMemo(() => {
+    if (
+      selectedSampleUid &&
+      unsyncedInternalAccounts.some((a) => a.id === selectedSampleUid)
+    ) {
+      return selectedSampleUid;
+    }
+    return unsyncedInternalAccounts[0]?.id || '';
+  }, [selectedSampleUid, unsyncedInternalAccounts]);
 
   // Add account modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -161,14 +200,13 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [needsEmailPassGuide, setNeedsEmailPassGuide] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
 
-  // Reset password modal state
-  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
-  const [resetFeedback, setResetFeedback] = useState<string | null>(null);
-  const [sendingReset, setSendingReset] = useState(false);
-
-  // Full Edit Account modal state
+  // Full Edit Account modal state (includes Super Admin Username & Password controls)
   const [editTarget, setEditTarget] = useState<UserAccount | null>(null);
   const [editUsername, setEditUsername] = useState('');
+  const [editCurrentPassword, setEditCurrentPassword] = useState('');
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [showEditCurrentPass, setShowEditCurrentPass] = useState(false);
+  const [showEditNewPass, setShowEditNewPass] = useState(false);
   const [editNamaLengkap, setEditNamaLengkap] = useState('');
   const [editJabatan, setEditJabatan] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('UNIT');
@@ -179,6 +217,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const [editMgmtSeksiScope, setEditMgmtSeksiScope] = useState<string>(SEKSI_LIST[0]);
   const [editActive, setEditActive] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const isAutoSuggestedJabatan = (currentVal: string): boolean => {
     const trimmed = currentVal.trim();
@@ -261,6 +300,43 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
   const handleCopyUsernameInfo = async (acc: UserAccount) => {
     const text = `Akun SIM-SETDIR RSUD\nNama: ${acc.namaLengkap}\nUsername Login: ${acc.username}\nPeran: ${acc.role}\n(Kata sandi terenkripsi di Firebase Authentication)`;
     await copyText(text, acc.id);
+  };
+
+  const toggleRevealPassword = (uid: string) => {
+    setRevealedIds((prev) => ({ ...prev, [uid]: !prev[uid] }));
+  };
+
+  const handleUniformSyncSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSyncUniformPassword || !isSuperAdmin) return;
+    setUniformSyncError(null);
+    setUniformSyncSuccess(null);
+
+    const pass = uniformSyncPassword.trim();
+    if (pass.length < 6) {
+      setUniformSyncError('Masukkan kata sandi seragam minimal 6 karakter.');
+      return;
+    }
+    if (!effectiveSampleUid || unsyncedInternalAccounts.length === 0) {
+      setUniformSyncError('Tidak ada akun internal yang perlu disinkronkan.');
+      return;
+    }
+
+    setSyncingUniform(true);
+    try {
+      const targetUids = unsyncedInternalAccounts.map((a) => a.id);
+      const res = await onSyncUniformPassword(pass, targetUids, effectiveSampleUid);
+      if (res.error) {
+        setUniformSyncError(res.error);
+        return;
+      }
+      setUniformSyncPassword('');
+      setUniformSyncSuccess(
+        `${res.syncedCount ?? targetUids.length} akun berhasil disinkronkan ke Brankas Super Admin. Klik ikon mata pada tabel untuk melihat sandi.`
+      );
+    } finally {
+      setSyncingUniform(false);
+    }
   };
 
   // Auto-sync Bidang & Seksi when selecting a Unit in Create Account modal
@@ -388,33 +464,15 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     }
   };
 
-  const handleResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!resetTarget) return;
-    const email = resetTarget.email || toStaffEmail(resetTarget.username);
-    if (isInternalStaffEmail(email)) {
-      setResetFeedback(
-        `Akun internal (@${resetTarget.username}) tidak terhubung kotak masuk email. Gunakan tombol "Pulihkan / Reset di Tab Massal" untuk mengganti sandi atau memulihkan akun tanpa angka.`
-      );
-      return;
-    }
-    setSendingReset(true);
-    setResetFeedback(null);
-    try {
-      const err = await onSendPasswordReset(email);
-      if (err) {
-        setResetFeedback(err);
-      } else {
-        setResetFeedback(`Tautan reset sandi Firebase telah dikirim ke ${email}.`);
-      }
-    } finally {
-      setSendingReset(false);
-    }
-  };
-
   const openFullEditModal = (acc: UserAccount) => {
     setEditTarget(acc);
     setEditUsername(acc.username);
+    setEditCurrentPassword(
+      isSuperAdmin ? credentialsByUid[acc.id]?.passwordValue || '' : ''
+    );
+    setEditNewPassword('');
+    setShowEditCurrentPass(false);
+    setShowEditNewPass(false);
     setEditNamaLengkap(acc.namaLengkap);
     setEditJabatan(acc.jabatan);
     setEditRole(acc.role);
@@ -461,6 +519,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
 
     setEditActive(acc.active);
     setEditError(null);
+    setSavingEdit(false);
   };
 
   const handleSelectEditUnit = (val: string) => {
@@ -480,14 +539,26 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
     }
   };
 
-  const handleFullEditSubmit = (e: React.FormEvent) => {
+  const handleFullEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
     setEditError(null);
 
-    const cleanUser = editUsername.trim().toLowerCase();
+    const canEditTargetCredentials =
+      isSuperAdmin &&
+      editTarget.id !== currentUserId &&
+      editTarget.role !== 'SUPER_ADMIN' &&
+      isInternalStaffEmail(editTarget.email || toStaffEmail(editTarget.username));
+
+    const cleanUser = canEditTargetCredentials
+      ? editUsername
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, '')
+      : editTarget.username.toLowerCase();
+
     if (cleanUser.length < 3) {
-      setEditError('Username minimal 3 karakter.');
+      setEditError('Username minimal 3 karakter (hanya huruf, angka, titik, garis bawah, atau tanda hubung).');
       return;
     }
     if (
@@ -513,6 +584,35 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       return;
     }
 
+    const trimmedCurrentPass = editCurrentPassword.trim();
+    const trimmedNewPass = editNewPassword.trim();
+    const usernameChanged =
+      canEditTargetCredentials &&
+      cleanUser !== editTarget.username.toLowerCase();
+    const passwordChanged = canEditTargetCredentials && trimmedNewPass.length > 0;
+    const hasStoredVault = Boolean(credentialsByUid[editTarget.id]?.passwordValue);
+    const syncCurrentOnly =
+      canEditTargetCredentials &&
+      !usernameChanged &&
+      !passwordChanged &&
+      !hasStoredVault &&
+      trimmedCurrentPass.length > 0;
+
+    if (passwordChanged && trimmedNewPass.length < 6) {
+      setEditError('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (syncCurrentOnly && trimmedCurrentPass.length < 6) {
+      setEditError('Kata sandi saat ini minimal 6 karakter untuk disinkronkan ke Brankas.');
+      return;
+    }
+    if ((usernameChanged || passwordChanged) && !trimmedCurrentPass) {
+      setEditError(
+        'Kata sandi saat ini diperlukan untuk memverifikasi akun di Firebase Auth sebelum mengganti username atau kata sandi.'
+      );
+      return;
+    }
+
     let finalUnit = 'ALL';
     let finalBidang = 'ALL';
     let finalSeksi = 'ALL';
@@ -528,7 +628,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             (u) => u.namaUnit.toLowerCase() === customName.toLowerCase()
           )
         ) {
-          onAddMasterUnit({
+          await onAddMasterUnit({
             namaUnit: customName,
             bidang: finalBidang,
             seksi: finalSeksi,
@@ -559,18 +659,34 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       finalSeksi = 'ALL';
     }
 
-    onUpdateAccount(editTarget.id, {
-      username: cleanUser,
-      email: editTarget.email,
-      namaLengkap: editNamaLengkap.trim(),
-      jabatan: editJabatan.trim(),
-      role: editRole,
-      unitScope: finalUnit,
-      bidangScope: finalBidang,
-      seksiScope: finalSeksi,
-      active: editTarget.id === currentUserId ? true : editActive,
-    });
-    setEditTarget(null);
+    setSavingEdit(true);
+    try {
+      const result = await onUpdateAccount(editTarget.id, {
+        username: cleanUser,
+        email: usernameChanged ? toStaffEmail(cleanUser) : editTarget.email,
+        namaLengkap: editNamaLengkap.trim(),
+        jabatan: editJabatan.trim(),
+        role: editRole,
+        unitScope: finalUnit,
+        bidangScope: finalBidang,
+        seksiScope: finalSeksi,
+        active: editTarget.id === currentUserId ? true : editActive,
+        currentPasswordInput: canEditTargetCredentials
+          ? trimmedCurrentPass
+          : undefined,
+        newPassword: passwordChanged ? trimmedNewPass : undefined,
+        syncCurrentPasswordToVault: syncCurrentOnly,
+      });
+
+      if (result?.error) {
+        setEditError(result.error);
+        return;
+      }
+
+      setEditTarget(null);
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   // Master Unit CRUD handlers
@@ -677,14 +793,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('kelola_sandi')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552]/50 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <KeyRound className="w-4 h-4 text-[#CA9A24]" />
-                <span>Reset Sandi Massal</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setShowBulkModal(true)}
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#1E2F2D] bg-[#FBF5E6] border border-[#CA9A24]/50 rounded-xl hover:bg-[#F5E8C3] transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -706,7 +814,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 <span>Tambah Akun Pengguna</span>
               </button>
             </>
-          ) : activeTab === 'struktur_unit' ? (
+          ) : (
             <>
               <button
                 type="button"
@@ -740,20 +848,11 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 <span>Tambah Unit / Instalasi Baru</span>
               </button>
             </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab('akun')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#3D5552] bg-white border border-[#DCE6E4] rounded-xl hover:border-[#3D5552]/50 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Users className="w-4 h-4 text-[#CA9A24]" />
-              <span>Kembali ke Daftar Akun</span>
-            </button>
           )}
         </div>
       </div>
 
-      {/* Top Module Switcher: Daftar Akun vs Kelola & Reset Sandi Massal vs Struktur & Master Unit */}
+      {/* Top Module Switcher: Daftar Akun & Hak Akses vs Struktur & Master Unit */}
       <div className="flex flex-wrap items-center gap-2 p-1.5 bg-white rounded-2xl border border-[#DCE6E4] w-fit">
         <button
           type="button"
@@ -766,18 +865,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         >
           <Users className="w-4 h-4 text-[#CA9A24]" />
           <span>Daftar Akun &amp; Hak Akses ({accounts.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('kelola_sandi')}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer ${
-            activeTab === 'kelola_sandi'
-              ? 'bg-[#3D5552] text-white'
-              : 'text-[#516663] hover:text-[#1E2F2D]'
-          }`}
-        >
-          <KeyRound className="w-4 h-4 text-[#CA9A24]" />
-          <span>Kelola &amp; Reset Sandi Massal</span>
         </button>
         <button
           type="button"
@@ -795,18 +882,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         </button>
       </div>
 
-      {activeTab === 'kelola_sandi' ? (
-        <BulkPasswordManagerPanel
-          accounts={accounts}
-          currentUserId={currentUserId}
-          onBulkUpdateWithOldPassword={onBulkUpdateWithOldPassword}
-          onRecoverForgottenAccount={onRecoverForgottenAccount}
-          onCleanNumberedAccount={onCleanNumberedAccount}
-          onSendPasswordReset={onSendPasswordReset}
-          onBulkFinish={onBulkPasswordFinish}
-          onOpenSelfPasswordModal={onOpenSelfPasswordModal}
-        />
-      ) : activeTab === 'akun' ? (
+      {activeTab === 'akun' ? (
         <>
           {/* Summary Strip */}
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -855,12 +931,132 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
             </div>
           </section>
 
-          {/* One-time newly created credential copy banner (never persisted in Firestore) */}
+          {/* Super Admin 1-Click Uniform Password Sync Banner for Existing Unsynced Accounts */}
+          {isSuperAdmin && unsyncedInternalAccounts.length > 0 && onSyncUniformPassword && (
+            <section className="bg-white border border-[#CA9A24]/45 rounded-[22px] p-5 space-y-3.5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[#FBF5E6] border border-[#CA9A24]/30 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-[#B5871B]" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <h2 className="text-sm font-bold text-[#1E2F2D]">
+                      Sinkronkan Sandi Seragam ke Brankas Super Admin (
+                      <span className="font-mono tabular-nums">
+                        {unsyncedInternalAccounts.length}
+                      </span>{' '}
+                      Akun Lama)
+                    </h2>
+                    <p className="text-xs text-[#516663] leading-relaxed">
+                      Masukkan kata sandi seragam yang dipakai akun-akun lama saat ini. Sistem hanya memverifikasi{' '}
+                      <strong>1 akun sampel</strong> ke Firebase Auth (bebas risiko batas sementara), lalu menyimpannya ke Brankas terisolasi agar sandi dapat dilihat langsung dengan ikon mata.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {uniformSyncError && (
+                <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-xs text-[#991B1B] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{uniformSyncError}</span>
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => void handleUniformSyncSubmit(e)}
+                className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+              >
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-semibold text-[#516663] mb-1">
+                    Akun Sampel Verifikasi
+                  </label>
+                  <select
+                    disabled={syncingUniform}
+                    value={effectiveSampleUid}
+                    onChange={(e) => setSelectedSampleUid(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                  >
+                    {unsyncedInternalAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        @{acc.username} — {acc.namaLengkap}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-5">
+                  <label className="block text-[11px] font-semibold text-[#516663] mb-1">
+                    Kata Sandi Seragam Saat Ini *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showUniformSyncPass ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      disabled={syncingUniform}
+                      value={uniformSyncPassword}
+                      onChange={(e) => setUniformSyncPassword(e.target.value)}
+                      placeholder="Masukkan kata sandi seragam akun lama..."
+                      className="w-full pl-3.5 pr-9 py-2 text-xs font-mono bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552] focus:bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUniformSyncPass((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#7B8E8B] hover:text-[#1E2F2D] cursor-pointer"
+                      tabIndex={-1}
+                      aria-label={showUniformSyncPass ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                    >
+                      {showUniformSyncPass ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={syncingUniform}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#3D5552] hover:bg-[#2E423F] disabled:opacity-60 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {syncingUniform ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4C74E]" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#F4C74E]" />
+                    )}
+                    <span>
+                      {syncingUniform ? 'Memverifikasi…' : 'Verifikasi & Sinkronkan'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {uniformSyncSuccess && (
+            <div className="p-3.5 bg-[#F0FDF4] border border-[#BBF7D0] rounded-2xl flex items-center justify-between gap-3 text-xs text-[#166534]">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
+                <span className="font-medium">{uniformSyncSuccess}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUniformSyncSuccess(null)}
+                className="p-1 text-[#166534]/70 hover:text-[#166534] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* One-time newly created credential copy banner */}
           {lastCreatedCred && (
             <div className="p-4 bg-[#FBF5E6] border border-[#CA9A24]/40 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-[#394E4B] space-y-0.5">
                 <div className="font-bold text-[#1E2F2D]">
-                  Akun Pegawai Baru Berhasil Dibuat di Firebase Auth! (Salin sekarang — sandi tidak disimpan di database)
+                  Akun Pegawai Baru Berhasil Dibuat &amp; Tercatat di Brankas Super Admin!
                 </div>
                 <div className="font-mono">
                   Username: <strong>{lastCreatedCred.username}</strong> · Sandi Awal:{' '}
@@ -959,7 +1155,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                       Peran &amp; Hierarki Organisasi (Bidang / Seksi / Unit)
                     </th>
                     <th className="py-3.5 px-4 font-semibold">
-                      Autentikasi Firebase
+                      {isSuperAdmin ? 'Autentikasi & Kata Sandi' : 'Autentikasi Firebase'}
                     </th>
                     <th className="py-3.5 px-4 font-semibold">Status</th>
                     <th className="py-3.5 px-5 font-semibold text-right">
@@ -970,6 +1166,17 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                 <tbody className="divide-y divide-[#EDF2F1]">
                   {filteredAccounts.map((acc) => {
                     const isSelf = acc.id === currentUserId;
+                    const authEmail = acc.email || toStaffEmail(acc.username);
+                    const isInternalAccount = isInternalStaffEmail(authEmail);
+                    const vaultPassword = isSuperAdmin
+                      ? credentialsByUid[acc.id]?.passwordValue || ''
+                      : '';
+                    const isRevealed = Boolean(revealedIds[acc.id]);
+                    const canRowEdit =
+                      isSuperAdmin || acc.role !== 'SUPER_ADMIN';
+                    const canRowToggleOrDelete =
+                      !isSelf && (isSuperAdmin || acc.role !== 'SUPER_ADMIN');
+
                     const unitMap =
                       (acc.role === 'UNIT' || acc.role === 'STAF_UNIT') &&
                       acc.unitScope !== 'ALL'
@@ -1082,28 +1289,118 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                         </td>
 
                         <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2 bg-[#F4F7F6] border border-[#E6EEEC] rounded-lg px-2.5 py-1.5">
-                            <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                            <span className="text-[11px] font-medium text-[#394E4B]">
-                              Terenkripsi Firebase Auth
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyUsernameInfo(acc)}
-                              title="Salin info username login untuk pegawai"
-                              className="text-[#B5871B] hover:text-[#3D5552] cursor-pointer"
-                            >
-                              {copiedId === acc.id ? (
-                                <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                          {isSuperAdmin ? (
+                            <div className="space-y-1.5">
+                              {!isInternalAccount || acc.role === 'SUPER_ADMIN' ? (
+                                <div className="inline-flex items-center gap-1.5 bg-[#F4F7F6] border border-[#E6EEEC] rounded-lg px-2.5 py-1">
+                                  <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                                  <span className="text-[11px] font-medium text-[#394E4B]">
+                                    Akun Google SSO
+                                  </span>
+                                </div>
+                              ) : vaultPassword ? (
+                                <div className="inline-flex items-center gap-1.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-lg px-2.5 py-1">
+                                  <KeyRound className="w-3 h-3 text-[#B5871B] shrink-0" />
+                                  <span className="font-mono text-xs font-semibold text-[#1E2F2D] min-w-[84px] select-all">
+                                    {isRevealed ? vaultPassword : '••••••••'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRevealPassword(acc.id)}
+                                    title={
+                                      isRevealed
+                                        ? 'Sembunyikan kata sandi'
+                                        : 'Lihat kata sandi'
+                                    }
+                                    aria-label={
+                                      isRevealed
+                                        ? `Sembunyikan sandi ${acc.username}`
+                                        : `Lihat sandi ${acc.username}`
+                                    }
+                                    className="p-0.5 text-[#516663] hover:text-[#1E2F2D] cursor-pointer"
+                                  >
+                                    {isRevealed ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyText(
+                                        `Username: ${acc.username}\nKata Sandi: ${vaultPassword}`,
+                                        `pw-${acc.id}`
+                                      )
+                                    }
+                                    title="Salin username & kata sandi"
+                                    className="p-0.5 text-[#B5871B] hover:text-[#3D5552] cursor-pointer"
+                                  >
+                                    {copiedId === `pw-${acc.id}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
                               ) : (
-                                <Copy className="w-3.5 h-3.5" />
+                                <div className="inline-flex items-center gap-2 bg-[#FBF5E6] border border-[#CA9A24]/35 rounded-lg px-2.5 py-1">
+                                  <span className="text-[11px] font-medium text-[#8C650C]">
+                                    Belum tersinkron
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => openFullEditModal(acc)}
+                                    className="text-[11px] font-bold text-[#3D5552] underline hover:text-[#1E2F2D] cursor-pointer"
+                                  >
+                                    Atur
+                                  </button>
+                                </div>
                               )}
-                            </button>
-                          </div>
-                          {acc.email && (
-                            <div className="text-[10px] font-mono text-[#7B8E8B] mt-1 truncate max-w-[210px]">
-                              {acc.email}
+                              <div className="flex items-center gap-1.5 text-[10px] font-mono text-[#7B8E8B]">
+                                <span className="truncate max-w-[205px]">
+                                  {authEmail}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(acc.username, `user-${acc.id}`)
+                                  }
+                                  title="Salin username"
+                                  className="text-[#7B8E8B] hover:text-[#3D5552] cursor-pointer"
+                                >
+                                  {copiedId === `user-${acc.id}` ? (
+                                    <Check className="w-3 h-3 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
+                          ) : (
+                            <>
+                              <div className="inline-flex items-center gap-2 bg-[#F4F7F6] border border-[#E6EEEC] rounded-lg px-2.5 py-1.5">
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                                <span className="text-[11px] font-medium text-[#394E4B]">
+                                  Terenkripsi Firebase Auth
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyUsernameInfo(acc)}
+                                  title="Salin info username login untuk pegawai"
+                                  className="text-[#B5871B] hover:text-[#3D5552] cursor-pointer"
+                                >
+                                  {copiedId === acc.id ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                              <div className="text-[10px] font-mono text-[#7B8E8B] mt-1 truncate max-w-[210px]">
+                                {authEmail}
+                              </div>
+                            </>
                           )}
                         </td>
 
@@ -1124,26 +1421,17 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
 
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openFullEditModal(acc)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#3D5552] rounded-lg hover:bg-[#2E423F] cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3 text-[#F4C74E]" />
-                              <span>Edit Akun</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTarget(acc);
-                                setResetFeedback(null);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#CA9A24] rounded-lg hover:bg-[#B5871B] cursor-pointer"
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>Info Sandi</span>
-                            </button>
-                            {!isSelf && (
+                            {canRowEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openFullEditModal(acc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#3D5552] rounded-lg hover:bg-[#2E423F] cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3 text-[#F4C74E]" />
+                                <span>Edit Akun</span>
+                              </button>
+                            )}
+                            {canRowToggleOrDelete && (
                               <button
                                 type="button"
                                 onClick={() => onToggleActive(acc.id)}
@@ -1152,7 +1440,7 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
                                 {acc.active ? 'Nonaktifkan' : 'Aktifkan'}
                               </button>
                             )}
-                            {!isSelf && (
+                            {canRowToggleOrDelete && (
                               <button
                                 type="button"
                                 onClick={() => setDeleteTarget(acc)}
@@ -1741,367 +2029,545 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
       )}
 
       {/* Full Edit Account Modal */}
-      {editTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1E2F2D]/45">
-          <div className="w-full max-w-xl bg-white rounded-[22px] shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 bg-[#3D5552] text-white flex items-center justify-between">
-              <div>
-                <div className="text-[11px] font-mono text-[#F4C74E]">
-                  EDIT LENGKAP AKUN · {editTarget.id}
-                </div>
-                <h3 className="text-base font-bold">
-                  Edit Akun &amp; Hak Akses: @{editTarget.username}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditTarget(null)}
-                className="p-1.5 text-[#DCE7E6] hover:text-white rounded-lg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {editTarget && (() => {
+        const targetAuthEmail = editTarget.email || toStaffEmail(editTarget.username);
+        const isTargetInternal = isInternalStaffEmail(targetAuthEmail);
+        const canEditTargetCredentials =
+          isSuperAdmin &&
+          editTarget.id !== currentUserId &&
+          editTarget.role !== 'SUPER_ADMIN' &&
+          isTargetInternal;
+        const normalizedPreviewUser = editUsername
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, '');
+        const isUsernameChanging =
+          canEditTargetCredentials &&
+          normalizedPreviewUser.length >= 3 &&
+          normalizedPreviewUser !== editTarget.username.toLowerCase();
+        const isPasswordChanging =
+          canEditTargetCredentials && editNewPassword.trim().length > 0;
+        const targetHasVault = Boolean(
+          credentialsByUid[editTarget.id]?.passwordValue
+        );
 
-            <form onSubmit={handleFullEditSubmit} className="p-6 space-y-4">
-              {editError && (
-                <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-xs text-[#991B1B]">
-                  {editError}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1E2F2D]/45">
+            <div className="w-full max-w-xl max-h-[92vh] bg-white rounded-[22px] shadow-2xl overflow-hidden flex flex-col">
+              <div className="px-6 py-4 bg-[#3D5552] text-white flex items-center justify-between shrink-0">
                 <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Username Login *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editUsername}
-                    onChange={(e) => setEditUsername(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Identitas Firebase Auth
-                  </label>
-                  <input
-                    type="text"
-                    disabled
-                    value={editTarget.email || toStaffEmail(editTarget.username)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#EDF2F1] text-[#516663] border border-[#DCE6E4] rounded-xl"
-                  />
-                  <p className="text-[10px] text-[#7B8E8B] mt-1">
-                    Untuk menyamakan atau membersihkan angka pada email Auth, gunakan tab Kelola &amp; Reset Sandi Massal.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Nama Lengkap Pejabat / Petugas *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editNamaLengkap}
-                    onChange={(e) => setEditNamaLengkap(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Jabatan *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editJabatan}
-                    onChange={(e) => setEditJabatan(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Peran / Hak Akses *
-                  </label>
-                  <select
-                    value={editRole}
-                    onChange={(e) => {
-                      const nextRole = e.target.value as UserRole;
-                      setEditRole(nextRole);
-                      if (
-                        (nextRole === 'UNIT' || nextRole === 'STAF_UNIT') &&
-                        editUnit !== '__CUSTOM__'
-                      ) {
-                        const m = resolveUnitMapping(editUnit, masterUnits);
-                        setEditBidang(m.bidang);
-                        setEditSeksi(m.seksi);
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl"
-                  >
-                    {ROLES.map((r) => {
-                      const isLockedSuper =
-                        r.id === 'SUPER_ADMIN' &&
-                        !!existingSuperAdmin &&
-                        existingSuperAdmin.id !== editTarget.id;
-                      return (
-                        <option
-                          key={r.id}
-                          value={r.id}
-                          disabled={isLockedSuper}
-                        >
-                          {r.label} ({r.id})
-                          {isLockedSuper ? ' — Sudah Terisi (Maks. 1)' : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-[#516663] mb-1">
-                    Status Keaktifan
-                  </label>
-                  <select
-                    disabled={editTarget.id === currentUserId}
-                    value={editActive ? 'AKTIF' : 'NONAKTIF'}
-                    onChange={(e) => setEditActive(e.target.value === 'AKTIF')}
-                    className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl disabled:opacity-60"
-                  >
-                    <option value="AKTIF">Aktif (Dapat Login)</option>
-                    <option value="NONAKTIF">Nonaktif (Akses Ditutup)</option>
-                  </select>
-                </div>
-              </div>
-
-              {(editRole === 'UNIT' || editRole === 'STAF_UNIT') && (
-                <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
-                      Instalasi Terkunci (Master Unit RSUD)
-                    </label>
-                    <select
-                      value={editUnit}
-                      onChange={(e) => handleSelectEditUnit(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
-                    >
-                      {masterUnits.map((u) => (
-                        <option key={u.id} value={u.namaUnit}>
-                          {u.namaUnit} — ({u.seksi})
-                        </option>
-                      ))}
-                      <option value="__CUSTOM__">
-                        + Tambah &amp; Daftarkan Unit / Instalasi Baru...
-                      </option>
-                    </select>
+                  <div className="text-[11px] font-mono text-[#F4C74E]">
+                    EDIT LENGKAP AKUN · {editTarget.id}
                   </div>
+                  <h3 className="text-base font-bold">
+                    Edit Akun &amp; Hak Akses: @{editTarget.username}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() => setEditTarget(null)}
+                  className="p-1.5 text-[#DCE7E6] hover:text-white rounded-lg cursor-pointer disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-                  {editUnit === '__CUSTOM__' ? (
-                    <div className="space-y-3 pt-1">
-                      <input
-                        type="text"
-                        required
-                        value={editCustomUnit}
-                        onChange={(e) => setEditCustomUnit(e.target.value)}
-                        placeholder="Masukkan nama instalasi/ruangan..."
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#3D5552] rounded-xl"
-                      />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-[#516663] mb-1">
-                            Masuk ke Bidang / Bagian *
-                          </label>
-                          <select
-                            value={editBidang}
-                            onChange={(e) =>
-                              handleSelectEditBidang(e.target.value)
-                            }
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+              <form
+                onSubmit={(e) => void handleFullEditSubmit(e)}
+                className="p-6 space-y-4 overflow-y-auto"
+              >
+                {editError && (
+                  <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-xs text-[#991B1B] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{editError}</span>
+                  </div>
+                )}
+
+                {/* Credential Management Section */}
+                {canEditTargetCredentials ? (
+                  <div className="p-4 bg-[#FBF5E6]/70 border border-[#CA9A24]/40 rounded-xl space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-[#1E2F2D] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#B5871B]" />
+                        <span>Kredensial Login &amp; Kata Sandi (Khusus Super Admin)</span>
+                      </div>
+                      {isUsernameChanging && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold bg-[#3D5552] text-[#F4C74E] rounded-md">
+                          Migrasi Auth Otomatis
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#516663] mb-1">
+                          Username Login *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          disabled={savingEdit}
+                          value={editUsername}
+                          onChange={(e) => setEditUsername(e.target.value)}
+                          className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                        />
+                        <p className="text-[10px] font-mono text-[#7B8E8B] mt-1 truncate">
+                          Email Auth: {toStaffEmail(normalizedPreviewUser || editTarget.username)}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[#516663] mb-1">
+                          Kata Sandi Saat Ini{' '}
+                          {targetHasVault ? '(Dari Brankas)' : '(Belum Tersinkron)'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showEditCurrentPass ? 'text' : 'password'}
+                            disabled={savingEdit}
+                            value={editCurrentPassword}
+                            onChange={(e) => setEditCurrentPassword(e.target.value)}
+                            placeholder="Masukkan sandi aktif akun ini..."
+                            className="w-full pl-3 pr-9 py-2 text-sm font-mono bg-white border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowEditCurrentPass((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#7B8E8B] hover:text-[#1E2F2D] cursor-pointer"
+                            tabIndex={-1}
                           >
-                            {BIDANG_LIST.map((b) => (
-                              <option key={b} value={b}>
-                                {b}
-                              </option>
-                            ))}
-                          </select>
+                            {showEditCurrentPass ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-xs font-medium text-[#516663] mb-1">
-                            Masuk ke Seksi / Sub Bagian *
-                          </label>
-                          <select
-                            value={editSeksi}
-                            onChange={(e) => setEditSeksi(e.target.value)}
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
-                          >
-                            {getSeksiByBidang(editBidang).map((s) => (
-                              <option key={s} value={s}>
-                                {s}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                        <p className="text-[10px] text-[#7B8E8B] mt-1">
+                          {targetHasVault
+                            ? 'Terisi otomatis dari Brankas Super Admin.'
+                            : 'Isi untuk menyinkronkan atau mengganti username/sandi.'}
+                        </p>
                       </div>
                     </div>
-                  ) : (
-                    <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
-                      <span>Terpetakan ke:</span>
-                      <span className="font-semibold text-[#3D5552]">
-                        {editSeksi}
-                      </span>
-                      <span>·</span>
-                      <span className="font-semibold text-[#1E2F2D]">
-                        {editBidang}
-                      </span>
-                    </div>
-                  )}
-                  {editRole === 'STAF_UNIT' && (
-                    <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC]">
-                      Hak akses <strong>Staf Unit</strong>: baca saja data unit ini + Ekspedisi Arsip Surat.
-                    </div>
-                  )}
-                </div>
-              )}
 
-              {editRole === 'STAF_MANAJEMEN' && (
-                <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                    <div>
+                      <label className="block text-xs font-medium text-[#516663] mb-1">
+                        Kata Sandi Baru (Opsional — Min. 6 Karakter)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showEditNewPass ? 'text' : 'password'}
+                          disabled={savingEdit}
+                          value={editNewPassword}
+                          onChange={(e) => setEditNewPassword(e.target.value)}
+                          placeholder="Kosongkan jika tidak ingin mengganti kata sandi"
+                          className="w-full pl-3 pr-9 py-2 text-sm font-mono bg-white border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEditNewPass((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#7B8E8B] hover:text-[#1E2F2D] cursor-pointer"
+                          tabIndex={-1}
+                        >
+                          {showEditNewPass ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#516663] mt-1.5 leading-relaxed">
+                        {isUsernameChanging
+                          ? `Saat disimpan, sistem membuat akun baru @${normalizedPreviewUser}, memindahkan profil & Brankas, lalu menghapus akun lama @${editTarget.username} di Firebase Auth otomatis.`
+                          : isPasswordChanging
+                          ? 'Kata sandi baru akan langsung diterapkan ke Firebase Auth dan tersimpan di Brankas Super Admin.'
+                          : !targetHasVault && editCurrentPassword.trim().length >= 6
+                          ? 'Sandi saat ini akan diverifikasi ke Firebase Auth dan disimpan ke Brankas.'
+                          : 'Ubah username atau isi kata sandi baru di atas jika ingin memperbarui kredensial login pegawai ini.'}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#516663] mb-1">
+                        Username Login
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          disabled
+                          value={editTarget.username}
+                          className="w-full pl-3 pr-8 py-2 text-sm font-mono bg-[#EDF2F1] text-[#516663] border border-[#DCE6E4] rounded-xl"
+                        />
+                        <Lock className="w-3.5 h-3.5 text-[#7B8E8B] absolute right-2.5 top-1/2 -translate-y-1/2" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#516663] mb-1">
+                        Identitas Firebase Auth
+                      </label>
+                      <input
+                        type="text"
+                        disabled
+                        value={targetAuthEmail}
+                        className="w-full px-3 py-2 text-xs font-mono bg-[#EDF2F1] text-[#516663] border border-[#DCE6E4] rounded-xl"
+                      />
+                      <p className="text-[10px] text-[#7B8E8B] mt-1">
+                        {editTarget.id === currentUserId
+                          ? 'Gunakan tombol Ganti Kata Sandi di sidebar untuk akun Anda sendiri.'
+                          : !isSuperAdmin
+                          ? 'Perubahan username & kata sandi akun pegawai khusus Super Admin.'
+                          : 'Autentikasi akun ini dikelola oleh Google SSO.'}
+                      </p>
+                      {editTarget.id === currentUserId && onOpenSelfPasswordModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditTarget(null);
+                            onOpenSelfPasswordModal();
+                          }}
+                          className="mt-1.5 text-[11px] font-semibold text-[#3D5552] underline cursor-pointer"
+                        >
+                          Buka Ganti Kata Sandi Mandiri
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
-                      Penempatan Staf Manajemen (Seksi / Sub Bagian) *
+                    <label className="block text-xs font-medium text-[#516663] mb-1">
+                      Nama Lengkap Pejabat / Petugas *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={savingEdit}
+                      value={editNamaLengkap}
+                      onChange={(e) => setEditNamaLengkap(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#516663] mb-1">
+                      Jabatan *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={savingEdit}
+                      value={editJabatan}
+                      onChange={(e) => setEditJabatan(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl focus:outline-none focus:border-[#3D5552]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-[#516663] mb-1">
+                      Peran / Hak Akses *
                     </label>
                     <select
-                      value={editMgmtSeksiScope}
+                      disabled={savingEdit}
+                      value={editRole}
                       onChange={(e) => {
-                        const nextSeksi = e.target.value;
-                        setEditMgmtSeksiScope(nextSeksi);
-                        if (isAutoSuggestedJabatan(editJabatan)) {
-                          setEditJabatan(getManagementStaffTitle(nextSeksi));
+                        const nextRole = e.target.value as UserRole;
+                        setEditRole(nextRole);
+                        if (
+                          (nextRole === 'UNIT' || nextRole === 'STAF_UNIT') &&
+                          editUnit !== '__CUSTOM__'
+                        ) {
+                          const m = resolveUnitMapping(editUnit, masterUnits);
+                          setEditBidang(m.bidang);
+                          setEditSeksi(m.seksi);
                         }
                       }}
-                      className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                      className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl"
                     >
-                      <optgroup label="Cakupan Lintas RSUD">
-                        <option value="ALL">
-                          Staf Manajemen Lintas RSUD — (Seluruh Bidang &amp; Seksi)
-                        </option>
-                      </optgroup>
-                      {BIDANG_LIST.map((b) => (
-                        <optgroup key={b} label={b}>
-                          {getSeksiByBidang(b).map((s) => (
-                            <option key={s} value={s}>
-                              {getManagementStaffTitle(s)} — ({s})
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
+                      {ROLES.map((r) => {
+                        const isLockedSuper =
+                          r.id === 'SUPER_ADMIN' &&
+                          (!isSuperAdmin ||
+                            (!!existingSuperAdmin &&
+                              existingSuperAdmin.id !== editTarget.id));
+                        return (
+                          <option
+                            key={r.id}
+                            value={r.id}
+                            disabled={isLockedSuper}
+                          >
+                            {r.label} ({r.id})
+                            {isLockedSuper ? ' — Terkunci (Maks. 1)' : ''}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
-                  <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
-                    <span>Lingkup data aktif:</span>
-                    {editMgmtSeksiScope === 'ALL' ? (
-                      <span className="font-semibold text-[#1E2F2D]">
-                        Seluruh RSUD (Lintas 3 Bidang &amp; 8 Seksi)
-                      </span>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#516663] mb-1">
+                      Status Keaktifan
+                    </label>
+                    <select
+                      disabled={savingEdit || editTarget.id === currentUserId}
+                      value={editActive ? 'AKTIF' : 'NONAKTIF'}
+                      onChange={(e) => setEditActive(e.target.value === 'AKTIF')}
+                      className="w-full px-3 py-2 text-sm bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl disabled:opacity-60"
+                    >
+                      <option value="AKTIF">Aktif (Dapat Login)</option>
+                      <option value="NONAKTIF">Nonaktif (Akses Ditutup)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(editRole === 'UNIT' || editRole === 'STAF_UNIT') && (
+                  <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                        Instalasi Terkunci (Master Unit RSUD)
+                      </label>
+                      <select
+                        disabled={savingEdit}
+                        value={editUnit}
+                        onChange={(e) => handleSelectEditUnit(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                      >
+                        {masterUnits.map((u) => (
+                          <option key={u.id} value={u.namaUnit}>
+                            {u.namaUnit} — ({u.seksi})
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">
+                          + Tambah &amp; Daftarkan Unit / Instalasi Baru...
+                        </option>
+                      </select>
+                    </div>
+
+                    {editUnit === '__CUSTOM__' ? (
+                      <div className="space-y-3 pt-1">
+                        <input
+                          type="text"
+                          required
+                          disabled={savingEdit}
+                          value={editCustomUnit}
+                          onChange={(e) => setEditCustomUnit(e.target.value)}
+                          placeholder="Masukkan nama instalasi/ruangan..."
+                          className="w-full px-3 py-2 text-sm bg-white border border-[#3D5552] rounded-xl"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-[#516663] mb-1">
+                              Masuk ke Bidang / Bagian *
+                            </label>
+                            <select
+                              disabled={savingEdit}
+                              value={editBidang}
+                              onChange={(e) =>
+                                handleSelectEditBidang(e.target.value)
+                              }
+                              className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                            >
+                              {BIDANG_LIST.map((b) => (
+                                <option key={b} value={b}>
+                                  {b}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[#516663] mb-1">
+                              Masuk ke Seksi / Sub Bagian *
+                            </label>
+                            <select
+                              disabled={savingEdit}
+                              value={editSeksi}
+                              onChange={(e) => setEditSeksi(e.target.value)}
+                              className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                            >
+                              {getSeksiByBidang(editBidang).map((s) => (
+                                <option key={s} value={s}>
+                                  {s}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
                     ) : (
-                      <>
+                      <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
+                        <span>Terpetakan ke:</span>
                         <span className="font-semibold text-[#3D5552]">
-                          {editMgmtSeksiScope}
+                          {editSeksi}
                         </span>
                         <span>·</span>
                         <span className="font-semibold text-[#1E2F2D]">
-                          {getBidangBySeksi(editMgmtSeksiScope)}
+                          {editBidang}
                         </span>
-                      </>
+                      </div>
+                    )}
+                    {editRole === 'STAF_UNIT' && (
+                      <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC]">
+                        Hak akses <strong>Staf Unit</strong>: baca saja data unit ini + Ekspedisi Arsip Surat.
+                      </div>
                     )}
                   </div>
-                  <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC] leading-relaxed">
-                    Mode baca saja pengajuan &amp; analitik sesuai lingkup di atas, Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta Ekspedisi Arsip Surat.
-                  </div>
-                </div>
-              )}
+                )}
 
-              {editRole === 'KASI' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
-                  <div>
+                {editRole === 'STAF_MANAJEMEN' && (
+                  <div className="space-y-3 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                        Penempatan Staf Manajemen (Seksi / Sub Bagian) *
+                      </label>
+                      <select
+                        disabled={savingEdit}
+                        value={editMgmtSeksiScope}
+                        onChange={(e) => {
+                          const nextSeksi = e.target.value;
+                          setEditMgmtSeksiScope(nextSeksi);
+                          if (isAutoSuggestedJabatan(editJabatan)) {
+                            setEditJabatan(getManagementStaffTitle(nextSeksi));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                      >
+                        <optgroup label="Cakupan Lintas RSUD">
+                          <option value="ALL">
+                            Staf Manajemen Lintas RSUD — (Seluruh Bidang &amp; Seksi)
+                          </option>
+                        </optgroup>
+                        {BIDANG_LIST.map((b) => (
+                          <optgroup key={b} label={b}>
+                            {getSeksiByBidang(b).map((s) => (
+                              <option key={s} value={s}>
+                                {getManagementStaffTitle(s)} — ({s})
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="text-xs text-[#516663] flex flex-wrap items-center gap-2">
+                      <span>Lingkup data aktif:</span>
+                      {editMgmtSeksiScope === 'ALL' ? (
+                        <span className="font-semibold text-[#1E2F2D]">
+                          Seluruh RSUD (Lintas 3 Bidang &amp; 8 Seksi)
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-semibold text-[#3D5552]">
+                            {editMgmtSeksiScope}
+                          </span>
+                          <span>·</span>
+                          <span className="font-semibold text-[#1E2F2D]">
+                            {getBidangBySeksi(editMgmtSeksiScope)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#516663] pt-1 border-t border-[#E6EEEC] leading-relaxed">
+                      Mode baca saja pengajuan &amp; analitik sesuai lingkup di atas, Arsip Digital tingkat <strong>Umum RS</strong> &amp; <strong>Internal Bidang</strong>, serta Ekspedisi Arsip Surat.
+                    </div>
+                  </div>
+                )}
+
+                {editRole === 'KASI' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                        Bidang / Bagian Induk *
+                      </label>
+                      <select
+                        disabled={savingEdit}
+                        value={editBidang}
+                        onChange={(e) => handleSelectEditBidang(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                      >
+                        {BIDANG_LIST.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
+                        Seksi / Sub Bagian Binaan (Lingkup Kasi/Kasubbag) *
+                      </label>
+                      <select
+                        disabled={savingEdit}
+                        value={editSeksi}
+                        onChange={(e) => setEditSeksi(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                      >
+                        {getSeksiByBidang(editBidang).map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {editRole === 'KABID' && (
+                  <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
                     <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
-                      Bidang / Bagian Induk *
+                      Bidang / Bagian Binaan (Lingkup Kabid / Kabag) *
                     </label>
                     <select
+                      disabled={savingEdit}
                       value={editBidang}
                       onChange={(e) => handleSelectEditBidang(e.target.value)}
                       className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
                     >
                       {BIDANG_LIST.map((b) => (
                         <option key={b} value={b}>
-                          {b}
+                          {b} (Mencakup: {getSeksiByBidang(b).join(', ')})
                         </option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
-                      Seksi / Sub Bagian Binaan (Lingkup Kasi/Kasubbag) *
-                    </label>
-                    <select
-                      value={editSeksi}
-                      onChange={(e) => setEditSeksi(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
-                    >
-                      {getSeksiByBidang(editBidang).map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
+                )}
 
-              {editRole === 'KABID' && (
-                <div className="p-3.5 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl">
-                  <label className="block text-xs font-semibold text-[#1E2F2D] mb-1">
-                    Bidang / Bagian Binaan (Lingkup Kabid / Kabag) *
-                  </label>
-                  <select
-                    value={editBidang}
-                    onChange={(e) => handleSelectEditBidang(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-[#DCE6E4] rounded-xl"
+                <div className="pt-3 border-t border-[#E6EEEC] flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => setEditTarget(null)}
+                    className="px-4 py-2 text-xs font-medium text-[#516663] border border-[#DCE6E4] rounded-xl cursor-pointer disabled:opacity-40"
                   >
-                    {BIDANG_LIST.map((b) => (
-                      <option key={b} value={b}>
-                        {b} (Mencakup: {getSeksiByBidang(b).join(', ')})
-                      </option>
-                    ))}
-                  </select>
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingEdit && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4C74E]" />
+                    )}
+                    <span>
+                      {savingEdit
+                        ? isUsernameChanging
+                          ? 'Memigrasi Username & Auth…'
+                          : isPasswordChanging
+                          ? 'Memperbarui Sandi…'
+                          : 'Menyimpan Perubahan…'
+                        : 'Simpan Perubahan Akun'}
+                    </span>
+                  </button>
                 </div>
-              )}
-
-              <div className="pt-3 border-t border-[#E6EEEC] flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditTarget(null)}
-                  className="px-4 py-2 text-xs font-medium text-[#516663] border border-[#DCE6E4] rounded-xl cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2.5 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] cursor-pointer"
-                >
-                  Simpan Perubahan Akun
-                </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Add Master Unit Modal (Super Admin) */}
       {showAddUnitModal && (
@@ -2349,66 +2815,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         </div>
       )}
 
-      {/* Firebase Auth Password Reset Info Modal */}
-      {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1E2F2D]/45">
-          <div className="w-full max-w-md bg-white rounded-[22px] shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 bg-[#3D5552] text-white flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                Pengelolaan Sandi Firebase: @{resetTarget.username}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setResetTarget(null)}
-                className="p-1 text-[#DCE7E6] hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={(e) => void handleResetSubmit(e)} className="p-6 space-y-4">
-              <p className="text-xs text-[#516663] leading-relaxed">
-                Kata sandi akun <strong>{resetTarget.namaLengkap}</strong> dienkripsi secara penuh oleh{' '}
-                <strong>Firebase Authentication</strong> dan tidak pernah disimpan dalam bentuk teks di Firestore.
-              </p>
-              <div className="p-3 bg-[#F7FAF9] border border-[#DCE6E4] rounded-xl text-xs font-mono text-[#1E2F2D]">
-                Auth ID: {resetTarget.email || toStaffEmail(resetTarget.username)}
-              </div>
-              {resetFeedback && (
-                <div className="p-3 bg-[#FBF5E6] border border-[#CA9A24]/40 rounded-xl text-xs text-[#394E4B] leading-relaxed">
-                  {resetFeedback}
-                </div>
-              )}
-              <div className="flex flex-wrap justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetTarget(null)}
-                  className="px-4 py-2 text-xs font-medium text-[#516663] border border-[#DCE6E4] rounded-xl cursor-pointer"
-                >
-                  Tutup
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetTarget(null);
-                    setActiveTab('kelola_sandi');
-                  }}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#3D5552] rounded-xl hover:bg-[#2E423F] cursor-pointer"
-                >
-                  Pulihkan / Reset di Tab Massal
-                </button>
-                <button
-                  type="submit"
-                  disabled={sendingReset}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#CA9A24] rounded-xl hover:bg-[#B5871B] disabled:opacity-60 cursor-pointer"
-                >
-                  {sendingReset ? 'Memproses...' : 'Kirim / Cek Reset Sandi'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Delete Account Confirmation Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1E2F2D]/45">
@@ -2462,10 +2868,6 @@ export const UserManagementModule: React.FC<UserManagementModuleProps> = ({
         onClose={() => setShowBulkModal(false)}
         onCreateAccount={onAddAccount}
         onBulkFinish={onBulkAccountFinish}
-        onSwitchToBulkPassword={() => {
-          setShowBulkModal(false);
-          setActiveTab('kelola_sandi');
-        }}
       />
     </div>
   );

@@ -984,7 +984,7 @@ export async function createUserProfileInFirestore(
 export async function updateUserProfileInFirestore(
   uid: string,
   updates: {
-    username: string;
+    username?: string;
     email?: string;
     namaLengkap: string;
     jabatan: string;
@@ -993,12 +993,12 @@ export async function updateUserProfileInFirestore(
     bidangScope: string;
     seksiScope: string;
     active: boolean;
-  }
+  },
+  allowCredentialFields = false
 ): Promise<void> {
   const cleanUid = sanitizeId(uid);
   const path = `users/${cleanUid}`;
   const patch: Record<string, unknown> = {
-    username: clampStr(updates.username, 64, 'pegawai').toLowerCase(),
     namaLengkap: clampStr(updates.namaLengkap, 120, 'Pegawai RSUD'),
     jabatan: clampStr(updates.jabatan, 160, 'Staf RSUD'),
     role: normalizeRoleKey(updates.role),
@@ -1008,8 +1008,13 @@ export async function updateUserProfileInFirestore(
     active: Boolean(updates.active),
     updatedAt: serverTimestamp(),
   };
-  if (updates.email && updates.email.trim()) {
-    patch.email = clampStr(updates.email, 160).toLowerCase();
+  if (allowCredentialFields) {
+    if (updates.username && updates.username.trim()) {
+      patch.username = clampStr(updates.username, 64, 'pegawai').toLowerCase();
+    }
+    if (updates.email && updates.email.trim()) {
+      patch.email = clampStr(updates.email, 160).toLowerCase();
+    }
   }
   try {
     await updateDoc(doc(db, 'users', cleanUid), patch);
@@ -1499,4 +1504,200 @@ export async function deleteRoomBookingInFirestore(bookingId: string): Promise<v
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// ============================================================================
+// SUPER-ADMIN-ONLY CREDENTIAL VAULT (/accountCredentials/{userId})
+// ============================================================================
+export interface AccountCredentialRecord {
+  uid: string;
+  username: string;
+  email: string;
+  passwordValue: string;
+  updatedAtLabel: string;
+  updatedByUid: string;
+}
+
+function nowVaultLabel(): string {
+  const now = new Date();
+  return `${todayLabel()} ${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
+export function subscribeAccountCredentials(
+  onData: (recordsByUid: Record<string, AccountCredentialRecord>) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, 'accountCredentials'), limit(250));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const map: Record<string, AccountCredentialRecord> = {};
+      snapshot.docs.forEach((d) => {
+        const data = d.data() as Record<string, unknown>;
+        map[d.id] = {
+          uid: String(data.uid || d.id),
+          username: String(data.username || ''),
+          email: String(data.email || ''),
+          passwordValue: String(data.passwordValue || ''),
+          updatedAtLabel: String(data.updatedAtLabel || ''),
+          updatedByUid: String(data.updatedByUid || ''),
+        };
+      });
+      onData(map);
+    },
+    (err) => {
+      const formatted = buildFirestoreError(err, OperationType.LIST, 'accountCredentials');
+      if (onError) onError(formatted);
+      else throw formatted;
+    }
+  );
+}
+
+export async function saveAccountCredentialInFirestore(
+  uid: string,
+  data: {
+    username: string;
+    email: string;
+    passwordValue: string;
+    updatedByUid: string;
+  },
+  options?: { isSelfUpdate?: boolean; forceCreate?: boolean }
+): Promise<void> {
+  const cleanUid = sanitizeId(uid);
+  const path = `accountCredentials/${cleanUid}`;
+  const cleanUsername = clampStr(data.username, 64, 'pegawai').toLowerCase();
+  const cleanEmail = clampStr(data.email, 160).toLowerCase();
+  const cleanPassword = clampStr(data.passwordValue, 128);
+  const cleanActor = sanitizeId(data.updatedByUid);
+  const label = nowVaultLabel();
+
+  if (cleanPassword.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter untuk disimpan di Brankas.');
+  }
+
+  const ref = doc(db, 'accountCredentials', cleanUid);
+
+  const createFullDoc = async () => {
+    await setDoc(ref, {
+      uid: cleanUid,
+      username: cleanUsername,
+      email: cleanEmail,
+      passwordValue: cleanPassword,
+      updatedAtLabel: label,
+      updatedByUid: cleanActor,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  try {
+    if (options?.forceCreate) {
+      await createFullDoc();
+      return;
+    }
+
+    const updatePayload = options?.isSelfUpdate
+      ? {
+          passwordValue: cleanPassword,
+          updatedAtLabel: label,
+          updatedByUid: cleanActor,
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          username: cleanUsername,
+          email: cleanEmail,
+          passwordValue: cleanPassword,
+          updatedAtLabel: label,
+          updatedByUid: cleanActor,
+          updatedAt: serverTimestamp(),
+        };
+
+    try {
+      await updateDoc(ref, updatePayload);
+    } catch (updateErr) {
+      const code =
+        typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code)
+          : '';
+      if (code === 'not-found') {
+        await createFullDoc();
+      } else {
+        throw updateErr;
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSyncAccountCredentialsInFirestore(
+  items: Array<{ uid: string; username: string; email: string }>,
+  passwordValue: string,
+  updatedByUid: string,
+  existingUids: Set<string>
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const cleanPassword = clampStr(passwordValue, 128);
+  if (cleanPassword.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.');
+  }
+  const cleanActor = sanitizeId(updatedByUid);
+  const label = nowVaultLabel();
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < items.length; i += chunkSize) {
+      const chunk = items.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      chunk.forEach((item) => {
+        const cleanUid = sanitizeId(item.uid);
+        const cleanUsername = clampStr(item.username, 64, 'pegawai').toLowerCase();
+        const cleanEmail = clampStr(item.email, 160).toLowerCase();
+        const ref = doc(db, 'accountCredentials', cleanUid);
+        if (existingUids.has(cleanUid)) {
+          batch.update(ref, {
+            username: cleanUsername,
+            email: cleanEmail,
+            passwordValue: cleanPassword,
+            updatedAtLabel: label,
+            updatedByUid: cleanActor,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            uid: cleanUid,
+            username: cleanUsername,
+            email: cleanEmail,
+            passwordValue: cleanPassword,
+            updatedAtLabel: label,
+            updatedByUid: cleanActor,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      await batch.commit();
+    }
+    return items.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'accountCredentials');
+  }
+}
+
+export async function deleteAccountCredentialInFirestore(uid: string): Promise<void> {
+  const cleanUid = sanitizeId(uid);
+  const path = `accountCredentials/${cleanUid}`;
+  try {
+    await deleteDoc(doc(db, 'accountCredentials', cleanUid));
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'not-found') return;
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 

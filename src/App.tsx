@@ -6,7 +6,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   onAuthStateChanged,
-  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
   User as FirebaseUser,
@@ -82,11 +81,15 @@ import {
   formatFirebaseAuthError,
   googleProvider,
   isFirebaseRateLimitError,
+  isInternalStaffEmail,
   signInStaffWithPassword,
   toStaffEmail,
   updateStaffPasswordWithOldPassword,
+  verifyStaffPassword,
 } from './firebase';
 import {
+  AccountCredentialRecord,
+  batchSyncAccountCredentialsInFirestore,
   cancelRoomBookingInFirestore,
   checkFirestoreSeedState,
   completeLetterHandoverInFirestore,
@@ -96,6 +99,7 @@ import {
   createRequestInFirestore,
   createRoomBookingInFirestore,
   createUserProfileInFirestore,
+  deleteAccountCredentialInFirestore,
   deleteArchiveInFirestore,
   deleteLetterLogInFirestore,
   deleteMasterUnitInFirestore,
@@ -104,8 +108,10 @@ import {
   deleteUserProfileInFirestore,
   fetchOrBootstrapUserProfile,
   markNotificationsReadInFirestore,
+  saveAccountCredentialInFirestore,
   seedDefaultMeetingRoomsInFirestore,
   seedInitialRSUDDataToFirestore,
+  subscribeAccountCredentials,
   subscribeArchives,
   subscribeLetterLogs,
   subscribeMasterUnits,
@@ -141,12 +147,11 @@ import { NotificationDrawer } from './components/NotificationDrawer';
 import { LoginResult, LoginScreen } from './components/LoginScreen';
 import {
   CreateAccountResult,
+  SyncUniformPasswordResult,
+  UpdateAccountPayload,
+  UpdateAccountResult,
   UserManagementModule,
 } from './components/UserManagementModule';
-import type {
-  BulkPasswordActionResult,
-  BulkPasswordMode,
-} from './components/BulkPasswordManagerPanel';
 import { ChangeOwnPasswordModal } from './components/ChangeOwnPasswordModal';
 import {
   SecretaryReviewModule,
@@ -330,6 +335,9 @@ export default function App() {
   const [roomBookings, setRoomBookings] = useState<RoomBooking[]>([]);
   const [roomMonitorMode, setRoomMonitorMode] = useState(false);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
+  const [credentialsByUid, setCredentialsByUid] = useState<
+    Record<string, AccountCredentialRecord>
+  >({});
   const [requests, setRequests] = useState<UnitRequest[]>([]);
   const [archives, setArchives] = useState<ArchiveDocument[]>([]);
   const [letterLogs, setLetterLogs] = useState<LetterLog[]>([]);
@@ -417,6 +425,7 @@ export default function App() {
         setRoomMonitorMode(false);
         setNotifications([]);
         setAccounts([]);
+        setCredentialsByUid({});
         setDataReady(false);
         setSeedState({ checked: false, seeded: false });
         setAuthReady(true);
@@ -556,6 +565,16 @@ export default function App() {
       });
     }
 
+    let unsubAccountCredentials: (() => void) | null = null;
+    if (currentUser.role === 'SUPER_ADMIN') {
+      unsubAccountCredentials = subscribeAccountCredentials(
+        (map) => setCredentialsByUid(map),
+        handleListenerError
+      );
+    } else {
+      setCredentialsByUid({});
+    }
+
     return () => {
       unsubMasterUnits();
       unsubRequests();
@@ -565,6 +584,7 @@ export default function App() {
       unsubRoomBookings();
       unsubNotifications();
       if (unsubUsers) unsubUsers();
+      if (unsubAccountCredentials) unsubAccountCredentials();
     };
   }, [authReady, firebaseUser?.uid, currentUser?.id, currentUser?.role, currentUser?.unitScope, currentUser?.bidangScope, currentUser?.seksiScope, currentUser?.active]);
 
@@ -1068,12 +1088,12 @@ export default function App() {
     });
   };
 
-  // Account management handlers (Firebase Auth + Firestore /users/{uid})
+  // Account management handlers (Firebase Auth + Firestore /users/{uid} + Super Admin Vault)
   const handleAddAccount = async (
     data: Omit<UserAccount, 'id' | 'createdAt'>,
     options?: { suppressToast?: boolean }
   ): Promise<CreateAccountResult> => {
-    if (!currentUser || !canManageUsers(currentUser.role)) {
+    if (!firebaseUser || !currentUser || !canManageUsers(currentUser.role)) {
       return { error: 'Hanya Super Admin atau Sekretaris yang dapat membuat akun.' };
     }
     if (
@@ -1099,6 +1119,20 @@ export default function App() {
         seksiScope: data.seksiScope || 'ALL',
         active: data.active,
       });
+      try {
+        await saveAccountCredentialInFirestore(
+          uid,
+          {
+            username: data.username,
+            email,
+            passwordValue: data.password,
+            updatedByUid: firebaseUser.uid,
+          },
+          { forceCreate: true }
+        );
+      } catch (vaultErr) {
+        console.error('Gagal menyimpan kredensial awal ke Brankas:', vaultErr);
+      }
       if (!options?.suppressToast) {
         showToast(
           `Akun @${data.username} (${data.role}) terdaftar di Firebase Auth & Firestore.`
@@ -1114,249 +1148,344 @@ export default function App() {
     }
   };
 
+  const handleSyncUniformPassword = async (
+    uniformPassword: string,
+    targetUids: string[],
+    sampleUid: string
+  ): Promise<SyncUniformPasswordResult> => {
+    if (!firebaseUser || !currentUser || currentUser.role !== 'SUPER_ADMIN') {
+      return { error: 'Sinkronisasi Brankas kredensial khusus wewenang Super Admin.' };
+    }
+    const sampleAccount = accounts.find((a) => a.id === sampleUid);
+    if (!sampleAccount) {
+      return { error: 'Akun sampel verifikasi tidak ditemukan.' };
+    }
+    const sampleEmail = sampleAccount.email || toStaffEmail(sampleAccount.username);
+
+    try {
+      const verified = await verifyStaffPassword(sampleEmail, uniformPassword);
+      if (!verified) {
+        return {
+          error: `Kata sandi tidak cocok untuk akun sampel @${sampleAccount.username}. Periksa kembali kata sandi atau pilih akun sampel lain.`,
+        };
+      }
+
+      const items = targetUids
+        .map((uid) => accounts.find((a) => a.id === uid))
+        .filter((a): a is UserAccount => Boolean(a))
+        .map((a) => ({
+          uid: a.id,
+          username: a.username,
+          email: a.email || toStaffEmail(a.username),
+        }));
+
+      const existingVaultUids = new Set(Object.keys(credentialsByUid));
+      const syncedCount = await batchSyncAccountCredentialsInFirestore(
+        items,
+        uniformPassword,
+        firebaseUser.uid,
+        existingVaultUids
+      );
+
+      showToast(
+        `${syncedCount} akun lama berhasil disinkronkan ke Brankas Super Admin.`
+      );
+      return { syncedCount };
+    } catch (err) {
+      return { error: formatFirebaseAuthError(err).message };
+    }
+  };
+
   const handleUpdateAccount = async (
     userId: string,
-    updates: Omit<UserAccount, 'id' | 'createdAt' | 'password'>
-  ) => {
-    if (!currentUser || !canManageUsers(currentUser.role)) return;
+    updates: UpdateAccountPayload
+  ): Promise<UpdateAccountResult> => {
+    if (!firebaseUser || !currentUser || !canManageUsers(currentUser.role)) {
+      return { error: 'Anda tidak memiliki izin mengubah akun.' };
+    }
+    const target = accounts.find((a) => a.id === userId);
+    if (!target) {
+      return { error: 'Data akun tidak ditemukan.' };
+    }
+    const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+
     if (
       updates.role === 'SUPER_ADMIN' &&
       accounts.some((a) => a.role === 'SUPER_ADMIN' && a.id !== userId)
     ) {
-      showToast('Sistem dikunci hanya untuk 1 akun Super Admin.');
-      return;
+      return { error: 'Sistem dikunci hanya untuk 1 akun Super Admin.' };
     }
+    if (!isSuperAdmin && (target.role === 'SUPER_ADMIN' || updates.role === 'SUPER_ADMIN')) {
+      return { error: 'Hanya Super Admin yang dapat mengelola akun Super Admin.' };
+    }
+
+    // Sekretaris: profile/role/scope/active update only (credentials locked to Super Admin)
+    if (!isSuperAdmin) {
+      try {
+        await updateUserProfileInFirestore(
+          userId,
+          {
+            namaLengkap: updates.namaLengkap,
+            jabatan: updates.jabatan,
+            role: updates.role,
+            unitScope: updates.unitScope,
+            bidangScope: updates.bidangScope,
+            seksiScope: updates.seksiScope || 'ALL',
+            active: updates.active,
+          },
+          false
+        );
+        showToast(`Profil akun @${target.username} (${updates.role}) diperbarui.`);
+        return {};
+      } catch (err) {
+        return {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memperbarui profil akun.',
+        };
+      }
+    }
+
+    // Super Admin full edit (supports profile, password change, username change + Auth migration, and single-account vault sync)
+    const oldAuthEmail = (target.email || toStaffEmail(target.username)).toLowerCase();
+    const canManageAuthCreds =
+      target.id !== currentUser.id &&
+      target.role !== 'SUPER_ADMIN' &&
+      isInternalStaffEmail(oldAuthEmail);
+
+    const nextUsername = updates.username.trim().toLowerCase();
+    const usernameChanged =
+      canManageAuthCreds && nextUsername !== target.username.toLowerCase();
+    const newPassword = (updates.newPassword || '').trim();
+    const passwordChanged = canManageAuthCreds && newPassword.length >= 6;
+    const oldPassword = (
+      updates.currentPasswordInput ||
+      credentialsByUid[userId]?.passwordValue ||
+      ''
+    ).trim();
+    const syncOnly =
+      canManageAuthCreds &&
+      !usernameChanged &&
+      !passwordChanged &&
+      Boolean(updates.syncCurrentPasswordToVault && oldPassword.length >= 6);
+
     try {
-      await updateUserProfileInFirestore(userId, {
-        username: updates.username,
-        email: updates.email,
-        namaLengkap: updates.namaLengkap,
-        jabatan: updates.jabatan,
-        role: updates.role,
-        unitScope: updates.unitScope,
-        bidangScope: updates.bidangScope,
-        seksiScope: updates.seksiScope || 'ALL',
-        active: updates.active,
-      });
-      showToast(`Profil akun @${updates.username} (${updates.role}) diperbarui.`);
+      // Case A: Username changed (with or without password change) -> migrate Auth + Firestore + Vault
+      if (usernameChanged) {
+        if (!oldPassword) {
+          return {
+            error:
+              'Kata sandi saat ini diperlukan untuk memverifikasi akun lama sebelum memindahkan username.',
+          };
+        }
+        const verifiedOld = await verifyStaffPassword(oldAuthEmail, oldPassword);
+        if (!verifiedOld) {
+          return {
+            error: `Kata sandi saat ini untuk @${target.username} tidak cocok di Firebase Auth. Periksa kembali sandi saat ini.`,
+          };
+        }
+
+        const targetPassword = passwordChanged ? newPassword : oldPassword;
+        const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
+          nextUsername,
+          targetPassword
+        );
+
+        await createUserProfileInFirestore(newUid, {
+          username: nextUsername,
+          email: newEmail,
+          namaLengkap: updates.namaLengkap,
+          jabatan: updates.jabatan,
+          role: updates.role,
+          unitScope: updates.unitScope,
+          bidangScope: updates.bidangScope,
+          seksiScope: updates.seksiScope || 'ALL',
+          active: updates.active,
+        });
+
+        await saveAccountCredentialInFirestore(
+          newUid,
+          {
+            username: nextUsername,
+            email: newEmail,
+            passwordValue: targetPassword,
+            updatedByUid: firebaseUser.uid,
+          },
+          { forceCreate: true }
+        );
+
+        if (newUid !== userId) {
+          await deleteUserProfileInFirestore(userId);
+          await deleteAccountCredentialInFirestore(userId);
+        }
+
+        let authCleanupWarning: string | undefined;
+        try {
+          await deleteStaffAuthAccountWithPassword(oldAuthEmail, oldPassword);
+        } catch (cleanupErr) {
+          authCleanupWarning = isFirebaseRateLimitError(cleanupErr)
+            ? `Akun baru @${nextUsername} sudah aktif, namun penghapusan otomatis email lama (${oldAuthEmail}) terkena batas sementara Firebase.`
+            : `Akun baru @${nextUsername} sudah aktif, namun email lama (${oldAuthEmail}) perlu dihapus manual di Firebase Console.`;
+        }
+
+        showToast(
+          authCleanupWarning ||
+            `Username @${target.username} berhasil diubah menjadi @${nextUsername}${passwordChanged ? ' beserta kata sandi baru' : ''}.`
+        );
+        return authCleanupWarning ? { warning: authCleanupWarning } : {};
+      }
+
+      // Case B: Password changed only (same username)
+      if (passwordChanged) {
+        if (!oldPassword) {
+          return {
+            error:
+              'Kata sandi saat ini diperlukan untuk mengubah kata sandi di Firebase Auth.',
+          };
+        }
+        try {
+          await updateStaffPasswordWithOldPassword(
+            oldAuthEmail,
+            oldPassword,
+            newPassword
+          );
+        } catch (authErr) {
+          const code =
+            typeof authErr === 'object' && authErr !== null && 'code' in authErr
+              ? String((authErr as { code?: unknown }).code)
+              : '';
+          if (
+            code === 'auth/invalid-credential' ||
+            code === 'auth/wrong-password' ||
+            code === 'auth/user-not-found'
+          ) {
+            return {
+              error: `Kata sandi saat ini untuk @${target.username} tidak cocok di Firebase Auth.`,
+            };
+          }
+          return { error: formatFirebaseAuthError(authErr).message };
+        }
+
+        await updateUserProfileInFirestore(
+          userId,
+          {
+            username: nextUsername,
+            email: oldAuthEmail,
+            namaLengkap: updates.namaLengkap,
+            jabatan: updates.jabatan,
+            role: updates.role,
+            unitScope: updates.unitScope,
+            bidangScope: updates.bidangScope,
+            seksiScope: updates.seksiScope || 'ALL',
+            active: updates.active,
+          },
+          true
+        );
+
+        await saveAccountCredentialInFirestore(userId, {
+          username: nextUsername,
+          email: oldAuthEmail,
+          passwordValue: newPassword,
+          updatedByUid: firebaseUser.uid,
+        });
+
+        showToast(
+          `Profil & kata sandi baru untuk @${nextUsername} berhasil diperbarui.`
+        );
+        return {};
+      }
+
+      // Case C: Verify & sync single unsynced account password into Vault
+      if (syncOnly) {
+        const verified = await verifyStaffPassword(oldAuthEmail, oldPassword);
+        if (!verified) {
+          return {
+            error: `Kata sandi saat ini untuk @${target.username} tidak cocok di Firebase Auth.`,
+          };
+        }
+
+        await updateUserProfileInFirestore(
+          userId,
+          {
+            username: nextUsername,
+            email: oldAuthEmail,
+            namaLengkap: updates.namaLengkap,
+            jabatan: updates.jabatan,
+            role: updates.role,
+            unitScope: updates.unitScope,
+            bidangScope: updates.bidangScope,
+            seksiScope: updates.seksiScope || 'ALL',
+            active: updates.active,
+          },
+          true
+        );
+
+        await saveAccountCredentialInFirestore(userId, {
+          username: nextUsername,
+          email: oldAuthEmail,
+          passwordValue: oldPassword,
+          updatedByUid: firebaseUser.uid,
+        });
+
+        showToast(
+          `Profil @${nextUsername} diperbarui & kata sandi tersinkron ke Brankas Super Admin.`
+        );
+        return {};
+      }
+
+      // Case D: Profile-only update
+      await updateUserProfileInFirestore(
+        userId,
+        {
+          username: nextUsername,
+          email: target.email,
+          namaLengkap: updates.namaLengkap,
+          jabatan: updates.jabatan,
+          role: updates.role,
+          unitScope: updates.unitScope,
+          bidangScope: updates.bidangScope,
+          seksiScope: updates.seksiScope || 'ALL',
+          active: updates.active,
+        },
+        true
+      );
+      showToast(`Profil akun @${nextUsername} (${updates.role}) diperbarui.`);
+      return {};
     } catch (err) {
-      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          error: `Username "${nextUsername}" (${toStaffEmail(nextUsername)}) sudah terdaftar di Firebase Authentication. Gunakan username lain atau hapus akun lama di Firebase Console.`,
+        };
+      }
+      return { error: formatFirebaseAuthError(err).message };
     }
   };
 
   const handleDeleteAccount = async (userId: string) => {
     if (!currentUser || !canManageUsers(currentUser.role) || userId === currentUser.id) return;
     const target = accounts.find((a) => a.id === userId);
+    if (!target) return;
+    if (currentUser.role !== 'SUPER_ADMIN' && target.role === 'SUPER_ADMIN') {
+      showToast('Akun Super Admin tidak dapat dihapus oleh Sekretaris.');
+      return;
+    }
     try {
       await deleteUserProfileInFirestore(userId);
-      showToast(`Profil akses @${target?.username ?? userId} telah dihapus dari Firestore.`);
+      if (currentUser.role === 'SUPER_ADMIN') {
+        try {
+          await deleteAccountCredentialInFirestore(userId);
+        } catch {
+          // ignore vault cleanup error if record did not exist
+        }
+      }
+      showToast(`Profil akses @${target.username} telah dihapus dari Firestore.`);
     } catch (err) {
       setAsyncError(err instanceof Error ? err : new Error(String(err)));
-    }
-  };
-
-  const handleSendPasswordReset = async (email: string): Promise<string | null> => {
-    try {
-      await sendPasswordResetEmail(auth, email);
-      showToast(`Email reset sandi dikirim ke ${email}.`);
-      return null;
-    } catch (err) {
-      return formatFirebaseAuthError(err).message;
-    }
-  };
-
-  const handleBulkUpdateWithOldPassword = async (
-    account: UserAccount,
-    oldPassword: string,
-    newPassword: string
-  ): Promise<BulkPasswordActionResult> => {
-    if (!currentUser || !canManageUsers(currentUser.role)) {
-      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
-    }
-    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
-      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat diubah secara massal.' };
-    }
-    try {
-      const targetEmail = account.email || toStaffEmail(account.username);
-      await updateStaffPasswordWithOldPassword(targetEmail, oldPassword, newPassword);
-      return { newUsername: account.username, newEmail: targetEmail };
-    } catch (err) {
-      if (isFirebaseRateLimitError(err)) {
-        return {
-          error: formatFirebaseAuthError(err).message,
-          rateLimited: true,
-        };
-      }
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found'
-      ) {
-        return {
-          error: 'Sandi lama tidak cocok (gunakan Mode Pulihkan Lupa Sandi Total).',
-        };
-      }
-      return { error: formatFirebaseAuthError(err).message };
-    }
-  };
-
-  const handleRecoverForgottenAccount = async (
-    account: UserAccount,
-    newUsername: string,
-    newPassword: string
-  ): Promise<BulkPasswordActionResult> => {
-    if (!currentUser || !canManageUsers(currentUser.role)) {
-      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
-    }
-    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
-      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat dipulihkan secara massal.' };
-    }
-    const cleanNewUsername = newUsername
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]/g, '');
-    if (cleanNewUsername.length < 3) {
-      return { error: 'Username baru minimal 3 karakter.' };
-    }
-    const targetEmail = toStaffEmail(cleanNewUsername);
-    try {
-      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
-        cleanNewUsername,
-        newPassword
-      );
-
-      await createUserProfileInFirestore(newUid, {
-        username: cleanNewUsername,
-        email: newEmail,
-        namaLengkap: account.namaLengkap,
-        jabatan: account.jabatan,
-        role: account.role,
-        unitScope: account.unitScope,
-        bidangScope: account.bidangScope,
-        seksiScope: account.seksiScope || 'ALL',
-        active: true,
-      });
-      if (account.id !== newUid) {
-        await deleteUserProfileInFirestore(account.id);
-      }
-      return { newUsername: cleanNewUsername, newEmail };
-    } catch (err) {
-      if (isFirebaseRateLimitError(err)) {
-        return {
-          error: formatFirebaseAuthError(err).message,
-          rateLimited: true,
-        };
-      }
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/email-already-in-use') {
-        return {
-          error: `Hapus ${targetEmail} di Firebase Console dulu, lalu klik proses ulang.`,
-        };
-      }
-      return { error: formatFirebaseAuthError(err).message };
-    }
-  };
-
-  const handleCleanNumberedAccount = async (
-    account: UserAccount,
-    cleanUsername: string,
-    currentOldPassword: string,
-    targetNewPassword: string
-  ): Promise<BulkPasswordActionResult> => {
-    if (!currentUser || !canManageUsers(currentUser.role)) {
-      return { error: 'Hanya Super Admin atau Sekretaris yang memiliki izin ini.' };
-    }
-    if (account.id === currentUser.id || account.role === 'SUPER_ADMIN') {
-      return { error: 'Akun Super Admin atau akun aktif Anda tidak dapat dimigrasi secara massal.' };
-    }
-    const normalizedTarget = cleanUsername
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]/g, '');
-    if (normalizedTarget.length < 3) {
-      return { error: 'Username bersih tujuan minimal 3 karakter.' };
-    }
-
-    const oldAuthEmail = (
-      account.email || toStaffEmail(account.username)
-    ).toLowerCase();
-    const targetEmail = toStaffEmail(normalizedTarget);
-
-    if (targetEmail === oldAuthEmail) {
-      return {
-        error: `Email akun ini sudah ${targetEmail}. Gunakan Mode 3 (Ubah Sandi Massal) untuk mengubah sandinya.`,
-      };
-    }
-
-    try {
-      // 1. Create clean number-free @simsetdir.rsud.local account in Firebase Auth
-      const { uid: newUid, email: newEmail } = await createStaffAuthAccount(
-        normalizedTarget,
-        targetNewPassword
-      );
-
-      // 2. Copy exact RBAC profile & scopes to new Firestore user doc
-      await createUserProfileInFirestore(newUid, {
-        username: normalizedTarget,
-        email: newEmail,
-        namaLengkap: account.namaLengkap,
-        jabatan: account.jabatan,
-        role: account.role,
-        unitScope: account.unitScope,
-        bidangScope: account.bidangScope,
-        seksiScope: account.seksiScope || 'ALL',
-        active: true,
-      });
-
-      // 3. Remove old Firestore profile doc so no duplicate profile remains
-      if (account.id !== newUid) {
-        await deleteUserProfileInFirestore(account.id);
-      }
-
-      // 4. Automatically delete old numbered Firebase Auth account (e.g. dr.irwan2@simsetdir.rsud.local)
-      try {
-        await deleteStaffAuthAccountWithPassword(oldAuthEmail, currentOldPassword);
-        return {
-          newUsername: normalizedTarget,
-          newEmail,
-          oldAuthDeleted: true,
-        };
-      } catch (deleteErr) {
-        const hitLimit = isFirebaseRateLimitError(deleteErr);
-        return {
-          newUsername: normalizedTarget,
-          newEmail,
-          oldAuthDeleted: false,
-          rateLimited: hitLimit,
-          warning: hitLimit
-            ? `Akun bersih ${newEmail} sudah aktif, namun batas sementara Firebase tercapai saat menghapus ${oldAuthEmail}.`
-            : `Akun bersih ${newEmail} sudah aktif, namun hapus otomatis ${oldAuthEmail} di Auth gagal (sandi akun lama berbeda).`,
-        };
-      }
-    } catch (err) {
-      if (isFirebaseRateLimitError(err)) {
-        return {
-          error: formatFirebaseAuthError(err).message,
-          rateLimited: true,
-        };
-      }
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/email-already-in-use') {
-        return {
-          error: `Hapus ${targetEmail} (akun lama lupa sandi) di Firebase Console dulu, lalu klik proses ulang.`,
-        };
-      }
-      return { error: formatFirebaseAuthError(err).message };
     }
   };
 
@@ -2287,6 +2416,12 @@ export default function App() {
                     accounts={accounts}
                     masterUnits={masterUnits}
                     currentUserId={currentUser.id}
+                    currentUserRole={currentUser.role}
+                    credentialsByUid={
+                      currentUser.role === 'SUPER_ADMIN'
+                        ? credentialsByUid
+                        : undefined
+                    }
                     onAddAccount={handleAddAccount}
                     onBulkAccountFinish={(createdCount, failedCount) => {
                       if (createdCount > 0) {
@@ -2298,34 +2433,12 @@ export default function App() {
                       }
                     }}
                     onUpdateAccount={handleUpdateAccount}
+                    onSyncUniformPassword={
+                      currentUser.role === 'SUPER_ADMIN'
+                        ? handleSyncUniformPassword
+                        : undefined
+                    }
                     onDeleteAccount={handleDeleteAccount}
-                    onSendPasswordReset={handleSendPasswordReset}
-                    onBulkUpdateWithOldPassword={handleBulkUpdateWithOldPassword}
-                    onRecoverForgottenAccount={handleRecoverForgottenAccount}
-                    onCleanNumberedAccount={handleCleanNumberedAccount}
-                    onBulkPasswordFinish={(
-                      mode: BulkPasswordMode,
-                      successCount: number,
-                      failedCount: number
-                    ) => {
-                      if (successCount > 0) {
-                        const verb =
-                          mode === 'clean_numbered'
-                            ? 'dikembalikan ke username tanpa angka'
-                            : mode === 'recover_forgotten'
-                            ? 'dipulihkan tanpa angka'
-                            : 'diperbarui kata sandinya';
-                        showToast(
-                          failedCount > 0
-                            ? `${successCount} akun berhasil ${verb} (${failedCount} akun gagal — cek status di tabel).`
-                            : `${successCount} akun berhasil ${verb}. Silakan unduh atau salin kredensial terbaru.`
-                        );
-                      } else if (failedCount > 0) {
-                        showToast(
-                          `${failedCount} akun gagal diproses. Periksa keterangan status pada masing-masing baris.`
-                        );
-                      }
-                    }}
                     onOpenSelfPasswordModal={() => setChangePasswordModalOpen(true)}
                     onToggleActive={handleToggleAccountActive}
                     onAddMasterUnit={handleAddMasterUnit}
@@ -2423,11 +2536,27 @@ export default function App() {
         open={changePasswordModalOpen}
         currentUser={currentUser}
         onClose={() => setChangePasswordModalOpen(false)}
-        onSuccess={() =>
+        onSuccess={async (newPassword) => {
+          if (firebaseUser) {
+            try {
+              await saveAccountCredentialInFirestore(
+                currentUser.id,
+                {
+                  username: currentUser.username,
+                  email: currentUser.email || toStaffEmail(currentUser.username),
+                  passwordValue: newPassword,
+                  updatedByUid: firebaseUser.uid,
+                },
+                { isSelfUpdate: true }
+              );
+            } catch (vaultErr) {
+              console.error('Gagal menyinkronkan sandi mandiri ke Brankas:', vaultErr);
+            }
+          }
           showToast(
             `Kata sandi akun @${currentUser.username} berhasil diperbarui.`
-          )
-        }
+          );
+        }}
       />
 
       {/* Transient Feedback Toast */}
