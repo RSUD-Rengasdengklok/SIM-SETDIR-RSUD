@@ -25,21 +25,23 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'analitik',
     'arsip',
     'ekspedisi_surat',
+    'booking_ruangan',
     'kelola_akun',
     'backup',
     'blueprint',
   ],
-  UNIT: ['ikhtisar', 'input_pengajuan', 'arsip', 'ekspedisi_surat'],
-  STAF_UNIT: ['ikhtisar', 'ekspedisi_surat'],
-  STAF_MANAJEMEN: ['ikhtisar', 'analitik', 'arsip', 'ekspedisi_surat'],
-  KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
-  KABID: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat'],
+  UNIT: ['ikhtisar', 'input_pengajuan', 'arsip', 'ekspedisi_surat', 'booking_ruangan'],
+  STAF_UNIT: ['ikhtisar', 'ekspedisi_surat', 'booking_ruangan'],
+  STAF_MANAJEMEN: ['ikhtisar', 'analitik', 'arsip', 'ekspedisi_surat', 'booking_ruangan'],
+  KASI: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat', 'booking_ruangan'],
+  KABID: ['ikhtisar', 'input_pengajuan', 'analitik', 'arsip', 'ekspedisi_surat', 'booking_ruangan'],
   DIREKTUR: [
     'ikhtisar',
     'rekap_sekretaris',
     'analitik',
     'arsip',
     'ekspedisi_surat',
+    'booking_ruangan',
     'backup',
     'blueprint',
   ],
@@ -50,6 +52,7 @@ export const ALLOWED_NAVS_BY_ROLE: Record<UserRole, NavSection[]> = {
     'analitik',
     'arsip',
     'ekspedisi_surat',
+    'booking_ruangan',
     'kelola_akun',
   ],
 };
@@ -61,6 +64,7 @@ const FULL_ADMIN_NAVS: NavSection[] = [
   'analitik',
   'arsip',
   'ekspedisi_surat',
+  'booking_ruangan',
   'kelola_akun',
   'backup',
   'blueprint',
@@ -115,6 +119,11 @@ export function canValidateRequest(role: UserRole): boolean {
 }
 
 export function canManageUsers(role: UserRole): boolean {
+  const norm = normalizeRoleKey(role);
+  return norm === 'SUPER_ADMIN' || norm === 'SEKRETARIS';
+}
+
+export function canManageRooms(role: UserRole): boolean {
   const norm = normalizeRoleKey(role);
   return norm === 'SUPER_ADMIN' || norm === 'SEKRETARIS';
 }

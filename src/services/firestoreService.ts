@@ -27,13 +27,19 @@ import {
   AuditEntry,
   BIDANG_LIST,
   DEFAULT_MASTER_UNITS,
+  DEFAULT_MEETING_ROOMS,
   LetterLog,
   LetterStatus,
   LetterUrgency,
   MasterUnit,
+  MeetingRoom,
+  minutesToTimeStr,
   normalizeOfficialBidang,
+  parseTimeToMinutes,
   resolveDirectorRouting,
   resolveUnitMapping,
+  RoomBooking,
+  RoomBookingStatus,
   SystemNotification,
   UnitRequest,
   UserAccount,
@@ -1160,3 +1166,337 @@ export async function seedInitialRSUDDataToFirestore(
     handleFirestoreError(err, OperationType.WRITE, 'meta/seedState');
   }
 }
+
+// ============================================================================
+// BOOKING RUANGAN RSUD (/meetingRooms & /roomBookings)
+// ============================================================================
+function sanitizeHexColor(hex?: string): string {
+  const clean = String(hex || '').trim();
+  if (/^#[0-9A-Fa-f]{6}$/.test(clean)) return clean.toUpperCase();
+  return '#3D5552';
+}
+
+function mapDocToMeetingRoom(docId: string, data: Record<string, unknown>): MeetingRoom {
+  return {
+    id: String(data.id || docId),
+    namaRuangan: String(data.namaRuangan || 'Ruangan RSUD'),
+    lokasi: String(data.lokasi || ''),
+    kapasitas: typeof data.kapasitas === 'number' && data.kapasitas >= 1 ? data.kapasitas : 10,
+    deskripsi: String(data.deskripsi || ''),
+    colorAccent: sanitizeHexColor(typeof data.colorAccent === 'string' ? data.colorAccent : '#3D5552'),
+    active: data.active !== false,
+    sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 99,
+  };
+}
+
+function mapDocToRoomBooking(docId: string, data: Record<string, unknown>): RoomBooking {
+  const jamMulai = String(data.jamMulai || '08:00');
+  const jamSelesai = String(data.jamSelesai || '09:00');
+  const startMinutes =
+    typeof data.startMinutes === 'number'
+      ? data.startMinutes
+      : Math.max(0, parseTimeToMinutes(jamMulai));
+  const endMinutes =
+    typeof data.endMinutes === 'number'
+      ? data.endMinutes
+      : Math.max(startMinutes + 30, parseTimeToMinutes(jamSelesai));
+  const status: RoomBookingStatus =
+    data.status === 'DIBATALKAN' ? 'DIBATALKAN' : 'TERJADWAL';
+
+  return {
+    id: String(data.id || docId),
+    roomId: String(data.roomId || ''),
+    roomName: String(data.roomName || 'Ruangan RSUD'),
+    tanggal: String(data.tanggal || ''),
+    jamMulai,
+    jamSelesai,
+    startMinutes,
+    endMinutes,
+    judulKegiatan: String(data.judulKegiatan || 'Rapat RSUD'),
+    penyelenggara: String(data.penyelenggara || '-'),
+    picNama: String(data.picNama || '-'),
+    jumlahPeserta:
+      typeof data.jumlahPeserta === 'number' && data.jumlahPeserta >= 1
+        ? data.jumlahPeserta
+        : 1,
+    catatan: String(data.catatan || ''),
+    status,
+    alasanBatal: String(data.alasanBatal || ''),
+    createdByUid: String(data.createdByUid || ''),
+    createdByName: String(data.createdByName || 'Pegawai RSUD'),
+    createdByRole: normalizeRoleKey(String(data.createdByRole || 'UNIT')),
+    createdAtLabel: String(data.createdAtLabel || ''),
+  };
+}
+
+export function subscribeMeetingRooms(
+  onData: (rooms: MeetingRoom[], rawEmpty: boolean) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'meetingRooms'),
+    where('kapasitas', '>=', 1),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.empty) {
+        onData(DEFAULT_MEETING_ROOMS, true);
+        return;
+      }
+      const list = snapshot.docs
+        .map((d) => mapDocToMeetingRoom(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.namaRuangan.localeCompare(b.namaRuangan));
+      onData(list, false);
+    },
+    (err) => {
+      const formatted = buildFirestoreError(err, OperationType.LIST, 'meetingRooms');
+      if (onError) onError(formatted);
+      else throw formatted;
+    }
+  );
+}
+
+export async function seedDefaultMeetingRoomsInFirestore(
+  rooms: MeetingRoom[] = DEFAULT_MEETING_ROOMS
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    rooms.forEach((room, idx) => {
+      const id = sanitizeId(room.id);
+      batch.set(doc(db, 'meetingRooms', id), {
+        id,
+        namaRuangan: clampStr(room.namaRuangan, 120, 'Ruangan RSUD'),
+        lokasi: clampStr(room.lokasi, 160),
+        kapasitas: Math.max(1, Math.min(2000, Math.round(room.kapasitas || 10))),
+        deskripsi: clampStr(room.deskripsi, 500),
+        colorAccent: sanitizeHexColor(room.colorAccent),
+        active: room.active !== false,
+        sortOrder: Math.max(0, Math.min(1000, Math.round(room.sortOrder ?? idx + 1))),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'meetingRooms');
+  }
+}
+
+export async function upsertMeetingRoomInFirestore(
+  room: MeetingRoom,
+  isNew: boolean
+): Promise<void> {
+  const docId = sanitizeId(room.id);
+  const path = `meetingRooms/${docId}`;
+  const cleanKapasitas = Math.max(1, Math.min(2000, Math.round(room.kapasitas || 10)));
+  const cleanSort = Math.max(0, Math.min(1000, Math.round(room.sortOrder || 10)));
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'meetingRooms', docId), {
+        id: docId,
+        namaRuangan: clampStr(room.namaRuangan, 120, 'Ruangan Baru'),
+        lokasi: clampStr(room.lokasi, 160),
+        kapasitas: cleanKapasitas,
+        deskripsi: clampStr(room.deskripsi, 500),
+        colorAccent: sanitizeHexColor(room.colorAccent),
+        active: room.active !== false,
+        sortOrder: cleanSort,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'meetingRooms', docId), {
+        namaRuangan: clampStr(room.namaRuangan, 120, 'Ruangan RSUD'),
+        lokasi: clampStr(room.lokasi, 160),
+        kapasitas: cleanKapasitas,
+        deskripsi: clampStr(room.deskripsi, 500),
+        colorAccent: sanitizeHexColor(room.colorAccent),
+        active: room.active !== false,
+        sortOrder: cleanSort,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMeetingRoomInFirestore(roomId: string): Promise<void> {
+  const docId = sanitizeId(roomId);
+  const path = `meetingRooms/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'meetingRooms', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeRoomBookings(
+  onData: (bookings: RoomBooking[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'roomBookings'),
+    where('status', 'in', ['TERJADWAL', 'DIBATALKAN']),
+    limit(300)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => mapDocToRoomBooking(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => {
+          const dateCmp = a.tanggal.localeCompare(b.tanggal);
+          if (dateCmp !== 0) return dateCmp;
+          return a.startMinutes - b.startMinutes || a.id.localeCompare(b.id);
+        });
+      onData(list);
+    },
+    (err) => {
+      const formatted = buildFirestoreError(err, OperationType.LIST, 'roomBookings');
+      if (onError) onError(formatted);
+      else throw formatted;
+    }
+  );
+}
+
+export function generateRoomBookingId(): string {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `BKG-${yy}${mm}${dd}-${randomToken(4)}`;
+}
+
+export async function createRoomBookingInFirestore(
+  input: {
+    roomId: string;
+    roomName: string;
+    tanggal: string;
+    jamMulai: string;
+    jamSelesai: string;
+    judulKegiatan: string;
+    penyelenggara: string;
+    picNama: string;
+    jumlahPeserta: number;
+    catatan: string;
+  },
+  actorUser: UserAccount,
+  actorUid: string
+): Promise<RoomBooking> {
+  const docId = sanitizeId(generateRoomBookingId());
+  const path = `roomBookings/${docId}`;
+  const startMinutes = parseTimeToMinutes(input.jamMulai);
+  const endMinutes = parseTimeToMinutes(input.jamSelesai);
+  if (startMinutes < 0 || endMinutes <= startMinutes || endMinutes > 1440) {
+    throw new Error('Rentang jam selesai harus lebih akhir dari jam mulai.');
+  }
+
+  const createdAtLabel = nowDateTimeLabel();
+  const payload = {
+    id: docId,
+    roomId: sanitizeId(input.roomId),
+    roomName: clampStr(input.roomName, 120, 'Ruangan RSUD'),
+    tanggal: clampStr(input.tanggal, 10),
+    jamMulai: minutesToTimeStr(startMinutes),
+    jamSelesai: minutesToTimeStr(endMinutes),
+    startMinutes,
+    endMinutes,
+    judulKegiatan: clampStr(input.judulKegiatan, 200, 'Rapat RSUD'),
+    penyelenggara: clampStr(input.penyelenggara, 160, 'Unit RSUD'),
+    picNama: clampStr(input.picNama, 120, actorUser.namaLengkap),
+    jumlahPeserta: Math.max(1, Math.min(2000, Math.round(input.jumlahPeserta || 1))),
+    catatan: clampStr(input.catatan, 1000),
+    status: 'TERJADWAL' as RoomBookingStatus,
+    alasanBatal: '',
+    createdByUid: sanitizeId(actorUid),
+    createdByName: clampStr(actorUser.namaLengkap, 120, 'Pegawai RSUD'),
+    createdByRole: normalizeRoleKey(actorUser.role),
+    createdAtLabel,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'roomBookings', docId), payload);
+    return mapDocToRoomBooking(docId, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateRoomBookingInFirestore(
+  bookingId: string,
+  input: {
+    roomId: string;
+    roomName: string;
+    tanggal: string;
+    jamMulai: string;
+    jamSelesai: string;
+    judulKegiatan: string;
+    penyelenggara: string;
+    picNama: string;
+    jumlahPeserta: number;
+    catatan: string;
+  }
+): Promise<void> {
+  const docId = sanitizeId(bookingId);
+  const path = `roomBookings/${docId}`;
+  const startMinutes = parseTimeToMinutes(input.jamMulai);
+  const endMinutes = parseTimeToMinutes(input.jamSelesai);
+  if (startMinutes < 0 || endMinutes <= startMinutes || endMinutes > 1440) {
+    throw new Error('Rentang jam selesai harus lebih akhir dari jam mulai.');
+  }
+
+  try {
+    await updateDoc(doc(db, 'roomBookings', docId), {
+      roomId: sanitizeId(input.roomId),
+      roomName: clampStr(input.roomName, 120, 'Ruangan RSUD'),
+      tanggal: clampStr(input.tanggal, 10),
+      jamMulai: minutesToTimeStr(startMinutes),
+      jamSelesai: minutesToTimeStr(endMinutes),
+      startMinutes,
+      endMinutes,
+      judulKegiatan: clampStr(input.judulKegiatan, 200, 'Rapat RSUD'),
+      penyelenggara: clampStr(input.penyelenggara, 160, 'Unit RSUD'),
+      picNama: clampStr(input.picNama, 120, 'PIC Rapat'),
+      jumlahPeserta: Math.max(1, Math.min(2000, Math.round(input.jumlahPeserta || 1))),
+      catatan: clampStr(input.catatan, 1000),
+      status: 'TERJADWAL',
+      alasanBatal: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelRoomBookingInFirestore(
+  bookingId: string,
+  alasanBatal: string
+): Promise<void> {
+  const docId = sanitizeId(bookingId);
+  const path = `roomBookings/${docId}`;
+  try {
+    await updateDoc(doc(db, 'roomBookings', docId), {
+      status: 'DIBATALKAN',
+      alasanBatal: clampStr(alasanBatal, 400, 'Dibatalkan oleh penyelenggara'),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteRoomBookingInFirestore(bookingId: string): Promise<void> {
+  const docId = sanitizeId(bookingId);
+  const path = `roomBookings/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'roomBookings', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

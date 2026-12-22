@@ -16,6 +16,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Building2,
   ClipboardCheck,
   ClipboardPlus,
   Database,
@@ -36,15 +37,20 @@ import {
   BackupSnapshot,
   BudgetTarget,
   DEFAULT_MASTER_UNITS,
+  DEFAULT_MEETING_ROOMS,
   DirectorRoutingStatus,
+  hasTimeOverlap,
   IssueCategory,
   LetterLog,
   LetterUrgency,
   MasterUnit,
+  MeetingRoom,
   NavSection,
+  parseTimeToMinutes,
   PriorityLevel,
   resolveUnitMapping,
   ROLES,
+  RoomBooking,
   SystemNotification,
   UnitRequest,
   UserAccount,
@@ -57,6 +63,7 @@ import {
 } from './utils/csvParser';
 import {
   canAccessNav,
+  canManageRooms,
   canManageUsers,
   canModifyBackups,
   canSubmitRequest,
@@ -80,31 +87,40 @@ import {
   updateStaffPasswordWithOldPassword,
 } from './firebase';
 import {
+  cancelRoomBookingInFirestore,
   checkFirestoreSeedState,
   completeLetterHandoverInFirestore,
   createArchiveInFirestore,
   createLetterLogInFirestore,
   createNotificationInFirestore,
   createRequestInFirestore,
+  createRoomBookingInFirestore,
   createUserProfileInFirestore,
   deleteArchiveInFirestore,
   deleteLetterLogInFirestore,
   deleteMasterUnitInFirestore,
+  deleteMeetingRoomInFirestore,
+  deleteRoomBookingInFirestore,
   deleteUserProfileInFirestore,
   fetchOrBootstrapUserProfile,
   markNotificationsReadInFirestore,
+  seedDefaultMeetingRoomsInFirestore,
   seedInitialRSUDDataToFirestore,
   subscribeArchives,
   subscribeLetterLogs,
   subscribeMasterUnits,
+  subscribeMeetingRooms,
   subscribeNotifications,
   subscribeRequests,
+  subscribeRoomBookings,
   subscribeUsers,
   toggleUserActiveInFirestore,
   updateArchiveStatusInFirestore,
   updateRequestValidationInFirestore,
+  updateRoomBookingInFirestore,
   updateUserProfileInFirestore,
   upsertMasterUnitInFirestore,
+  upsertMeetingRoomInFirestore,
 } from './services/firestoreService';
 import { OverviewTracker } from './components/OverviewTracker';
 import { RequestDetailDrawer } from './components/RequestDetailDrawer';
@@ -114,6 +130,11 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { DigitalArchiveModule } from './components/DigitalArchiveModule';
 import { LetterExpeditionModule } from './components/LetterExpeditionModule';
 import { LetterQrKioskView, QrKioskMode } from './components/LetterQrKioskView';
+import {
+  RoomBookingFormPayload,
+  RoomBookingModule,
+} from './components/RoomBookingModule';
+import { RoomMonitorTvView } from './components/RoomMonitorTvView';
 import { BackupSecurityModule } from './components/BackupSecurityModule';
 import { SystemBlueprintView } from './components/SystemBlueprintView';
 import { NotificationDrawer } from './components/NotificationDrawer';
@@ -152,6 +173,7 @@ const ALL_NAV_ITEMS: {
   { id: 'analitik', label: 'Analitik Kebijakan', icon: BarChart3 },
   { id: 'arsip', label: 'Arsip Digital', icon: Archive },
   { id: 'ekspedisi_surat', label: 'Ekspedisi Arsip Surat', icon: QrCode },
+  { id: 'booking_ruangan', label: 'Booking Ruangan', icon: Building2 },
   { id: 'kelola_akun', label: 'Kelola Akun', icon: Users },
   { id: 'backup', label: 'Backup & Ekspor', icon: DatabaseBackup },
   { id: 'blueprint', label: 'Perancangan Sistem', icon: BookOpen },
@@ -303,6 +325,10 @@ export default function App() {
 
   // Operational state synchronized in real time with Firestore
   const [masterUnits, setMasterUnits] = useState<MasterUnit[]>(DEFAULT_MASTER_UNITS);
+  const [meetingRooms, setMeetingRooms] = useState<MeetingRoom[]>(DEFAULT_MEETING_ROOMS);
+  const [roomsNeedSeed, setRoomsNeedSeed] = useState(false);
+  const [roomBookings, setRoomBookings] = useState<RoomBooking[]>([]);
+  const [roomMonitorMode, setRoomMonitorMode] = useState(false);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [requests, setRequests] = useState<UnitRequest[]>([]);
   const [archives, setArchives] = useState<ArchiveDocument[]>([]);
@@ -385,6 +411,10 @@ export default function App() {
         setRequests([]);
         setArchives([]);
         setLetterLogs([]);
+        setMeetingRooms(DEFAULT_MEETING_ROOMS);
+        setRoomsNeedSeed(false);
+        setRoomBookings([]);
+        setRoomMonitorMode(false);
         setNotifications([]);
         setAccounts([]);
         setDataReady(false);
@@ -486,6 +516,16 @@ export default function App() {
       handleListenerError
     );
 
+    const unsubMeetingRooms = subscribeMeetingRooms((list, rawEmpty) => {
+      setMeetingRooms(list);
+      setRoomsNeedSeed(rawEmpty);
+    }, handleListenerError);
+
+    const unsubRoomBookings = subscribeRoomBookings(
+      (list) => setRoomBookings(list),
+      handleListenerError
+    );
+
     const unsubNotifications = subscribeNotifications(
       currentUser,
       (list) => setNotifications(list),
@@ -521,6 +561,8 @@ export default function App() {
       unsubRequests();
       unsubArchives();
       unsubLetterLogs();
+      unsubMeetingRooms();
+      unsubRoomBookings();
       unsubNotifications();
       if (unsubUsers) unsubUsers();
     };
@@ -1581,6 +1623,169 @@ export default function App() {
     }
   };
 
+  // Room Booking & Master Room Handlers
+  const handleCreateRoomBooking = async (
+    payload: RoomBookingFormPayload
+  ): Promise<boolean> => {
+    if (!firebaseUser || !currentUser) return false;
+    const startMin = parseTimeToMinutes(payload.jamMulai);
+    const endMin = parseTimeToMinutes(payload.jamSelesai);
+    const conflict = roomBookings.find(
+      (b) =>
+        b.status === 'TERJADWAL' &&
+        b.roomId === payload.roomId &&
+        b.tanggal === payload.tanggal &&
+        hasTimeOverlap(startMin, endMin, b.startMinutes, b.endMinutes)
+    );
+    if (conflict) {
+      showToast(
+        `Jadwal bentrok dengan "${conflict.judulKegiatan}" (${conflict.jamMulai}–${conflict.jamSelesai}).`
+      );
+      return false;
+    }
+    try {
+      const created = await createRoomBookingInFirestore(
+        payload,
+        currentUser,
+        firebaseUser.uid
+      );
+      showToast(
+        `Booking ${created.roomName} (${created.jamMulai}–${created.jamSelesai}) langsung terjadwal.`
+      );
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
+  const handleUpdateRoomBooking = async (
+    bookingId: string,
+    payload: RoomBookingFormPayload
+  ): Promise<boolean> => {
+    if (!firebaseUser || !currentUser) return false;
+    const startMin = parseTimeToMinutes(payload.jamMulai);
+    const endMin = parseTimeToMinutes(payload.jamSelesai);
+    const conflict = roomBookings.find(
+      (b) =>
+        b.id !== bookingId &&
+        b.status === 'TERJADWAL' &&
+        b.roomId === payload.roomId &&
+        b.tanggal === payload.tanggal &&
+        hasTimeOverlap(startMin, endMin, b.startMinutes, b.endMinutes)
+    );
+    if (conflict) {
+      showToast(
+        `Jadwal baru bentrok dengan "${conflict.judulKegiatan}" (${conflict.jamMulai}–${conflict.jamSelesai}).`
+      );
+      return false;
+    }
+    try {
+      await updateRoomBookingInFirestore(bookingId, payload);
+      showToast(
+        `Jadwal ${payload.roomName} (${payload.jamMulai}–${payload.jamSelesai}) berhasil diperbarui.`
+      );
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
+  const handleCancelRoomBooking = async (
+    bookingId: string,
+    alasanBatal: string
+  ): Promise<boolean> => {
+    if (!firebaseUser || !currentUser) return false;
+    try {
+      await cancelRoomBookingInFirestore(bookingId, alasanBatal);
+      showToast('Jadwal booking ruangan berhasil dibatalkan dan slot kembali terbuka.');
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
+  const handleDeleteRoomBooking = async (bookingId: string): Promise<boolean> => {
+    if (!currentUser || !canManageRooms(currentUser.role)) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menghapus riwayat booking.');
+      return false;
+    }
+    try {
+      await deleteRoomBookingInFirestore(bookingId);
+      showToast('Riwayat booking berhasil dihapus.');
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
+  const handleSeedDefaultMeetingRooms = async (): Promise<void> => {
+    if (!currentUser || !canManageRooms(currentUser.role)) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menyimpan master ruangan.');
+      return;
+    }
+    try {
+      await seedDefaultMeetingRoomsInFirestore(DEFAULT_MEETING_ROOMS);
+      showToast('3 ruangan awal RSUD (Direksi, Aula, Komite) berhasil disimpan ke Firestore.');
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleSaveMeetingRoom = async (
+    room: MeetingRoom,
+    isNew: boolean
+  ): Promise<boolean> => {
+    if (!currentUser || !canManageRooms(currentUser.role)) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat mengelola master ruangan.');
+      return false;
+    }
+    try {
+      if (roomsNeedSeed) {
+        const mergedDefaults = isNew
+          ? [...DEFAULT_MEETING_ROOMS, room]
+          : DEFAULT_MEETING_ROOMS.map((r) => (r.id === room.id ? room : r));
+        await seedDefaultMeetingRoomsInFirestore(mergedDefaults);
+      } else {
+        await upsertMeetingRoomInFirestore(room, isNew);
+      }
+      showToast(
+        isNew
+          ? `Ruangan "${room.namaRuangan}" berhasil ditambahkan.`
+          : `Data "${room.namaRuangan}" berhasil diperbarui.`
+      );
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
+  const handleDeleteMeetingRoom = async (roomId: string): Promise<boolean> => {
+    if (!currentUser || !canManageRooms(currentUser.role)) {
+      showToast('Hanya Super Admin atau Sekretaris Direktur yang dapat menghapus ruangan.');
+      return false;
+    }
+    try {
+      if (roomsNeedSeed) {
+        const remaining = DEFAULT_MEETING_ROOMS.filter((r) => r.id !== roomId);
+        if (remaining.length > 0) {
+          await seedDefaultMeetingRoomsInFirestore(remaining);
+        }
+      } else {
+        await deleteMeetingRoomInFirestore(roomId);
+      }
+      showToast('Ruangan berhasil dihapus dari daftar master.');
+      return true;
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  };
+
   const handleExitQrKiosk = () => {
     try {
       window.history.replaceState({}, '', window.location.pathname);
@@ -1613,6 +1818,17 @@ export default function App() {
         onLoginWithPassword={handleLoginWithPassword}
         onLoginWithGoogle={handleLoginWithGoogle}
         onSignOutUnregistered={handleLogout}
+      />
+    );
+  }
+
+  // Full-Screen Live TV Room Schedule Monitor Mode
+  if (roomMonitorMode) {
+    return (
+      <RoomMonitorTvView
+        rooms={meetingRooms}
+        bookings={roomBookings}
+        onExit={() => setRoomMonitorMode(false)}
       />
     );
   }
@@ -2039,6 +2255,24 @@ export default function App() {
                     onCreateLetter={handleCreateLetterLog}
                     onCompleteHandover={handleCompleteLetterHandover}
                     onDeleteLetter={handleDeleteLetterLog}
+                  />
+                )}
+
+                {safeActiveNav === 'booking_ruangan' && (
+                  <RoomBookingModule
+                    rooms={meetingRooms}
+                    roomsNeedSeed={roomsNeedSeed}
+                    bookings={roomBookings}
+                    currentUser={currentUser}
+                    masterUnits={masterUnits}
+                    onCreateBooking={handleCreateRoomBooking}
+                    onUpdateBooking={handleUpdateRoomBooking}
+                    onCancelBooking={handleCancelRoomBooking}
+                    onDeleteBooking={handleDeleteRoomBooking}
+                    onSaveRoom={handleSaveMeetingRoom}
+                    onDeleteRoom={handleDeleteMeetingRoom}
+                    onSeedDefaultRooms={handleSeedDefaultMeetingRooms}
+                    onOpenTvMonitor={() => setRoomMonitorMode(true)}
                   />
                 )}
 

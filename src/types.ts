@@ -44,6 +44,7 @@ export type NavSection =
   | 'analitik'
   | 'arsip'
   | 'ekspedisi_surat'
+  | 'booking_ruangan'
   | 'backup'
   | 'kelola_akun'
   | 'blueprint';
@@ -690,3 +691,117 @@ export const STAGE_META: Record<
     tone: 'emerald',
   },
 };
+
+// ============================================================================
+// BOOKING RUANGAN RSUD (MASTER RUANGAN & JADWAL ANTI-BENTROK)
+// ============================================================================
+export interface MeetingRoom {
+  id: string;
+  namaRuangan: string;
+  lokasi: string;
+  kapasitas: number;
+  deskripsi: string;
+  colorAccent: string;
+  active: boolean;
+  sortOrder: number;
+}
+
+export type RoomBookingStatus = 'TERJADWAL' | 'DIBATALKAN';
+
+export interface RoomBooking {
+  id: string;
+  roomId: string;
+  roomName: string;
+  tanggal: string; // YYYY-MM-DD
+  jamMulai: string; // HH:mm
+  jamSelesai: string; // HH:mm
+  startMinutes: number;
+  endMinutes: number;
+  judulKegiatan: string;
+  penyelenggara: string;
+  picNama: string;
+  jumlahPeserta: number;
+  catatan: string;
+  status: RoomBookingStatus;
+  alasanBatal: string;
+  createdByUid: string;
+  createdByName: string;
+  createdByRole: UserRole;
+  createdAtLabel: string;
+}
+
+export const ROOM_ACCENT_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#3D5552', label: 'Forest Direksi' },
+  { hex: '#CA9A24', label: 'Gold Aula' },
+  { hex: '#1985A1', label: 'Teal Komite' },
+  { hex: '#2E6F5E', label: 'Emerald Medik' },
+  { hex: '#64748B', label: 'Slate Manajemen' },
+  { hex: '#9A5B25', label: 'Amber Pertemuan' },
+];
+
+export const DEFAULT_MEETING_ROOMS: MeetingRoom[] = [
+  {
+    id: 'ROOM-DIREKSI',
+    namaRuangan: 'Ruang Rapat Direksi',
+    lokasi: 'Lantai 2 · Gedung Manajemen RSUD',
+    kapasitas: 15,
+    deskripsi: 'Ruang rapat pimpinan, koordinasi Direksi, dan telekonferensi eksekutif.',
+    colorAccent: '#3D5552',
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    id: 'ROOM-AULA',
+    namaRuangan: 'Ruang Aula',
+    lokasi: 'Gedung Pertemuan Utama RSUD',
+    kapasitas: 100,
+    deskripsi: 'Aula besar untuk rapat pleno lintas unit, sosialisasi akreditasi, dan diklat.',
+    colorAccent: '#CA9A24',
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    id: 'ROOM-KOMITE',
+    namaRuangan: 'Ruang Rapat Komite',
+    lokasi: 'Lantai 2 · Area Komite Medik & Mutu',
+    kapasitas: 25,
+    deskripsi: 'Ruang rapat Komite Medik, Komite Keperawatan, dan Komite Mutu RSUD.',
+    colorAccent: '#1985A1',
+    active: true,
+    sortOrder: 3,
+  },
+];
+
+export function parseTimeToMinutes(hhmm: string): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  if (!m) return -1;
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
+  return hh * 60 + mm;
+}
+
+export function minutesToTimeStr(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const hh = Math.floor(clamped / 60);
+  const mm = clamped % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function hasTimeOverlap(
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number
+): boolean {
+  return aStart < bEnd && aEnd > bStart;
+}
+
+export function getTodayIsoDate(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+

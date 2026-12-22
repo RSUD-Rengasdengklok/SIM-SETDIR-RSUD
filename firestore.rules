@@ -151,6 +151,10 @@ service cloud.firestore {
       return val in ['DIAJUKAN_KE_SEKRETARIS', 'DISERAHKAN_KE_UNIT'];
     }
 
+    function isValidBookingStatus(val) {
+      return val in ['TERJADWAL', 'DIBATALKAN'];
+    }
+
     function isValidSignatureDataUrl(val) {
       return val is string &&
         val.size() >= 30 &&
@@ -409,6 +413,68 @@ service cloud.firestore {
             isValidSignatureDataUrl(data.ttdPenerimaDataUrl) &&
             data.handedOverAtLabel.size() >= 8 &&
             isValidId(data.handedOverByUid))
+        );
+    }
+
+    function isValidMeetingRoom(data) {
+      return data.keys().hasAll([
+          'id', 'namaRuangan', 'lokasi', 'kapasitas', 'deskripsi',
+          'colorAccent', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'namaRuangan', 'lokasi', 'kapasitas', 'deskripsi',
+          'colorAccent', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.namaRuangan is string && data.namaRuangan.size() >= 2 && data.namaRuangan.size() <= 120 &&
+        data.lokasi is string && data.lokasi.size() <= 160 &&
+        data.kapasitas is number && data.kapasitas >= 1 && data.kapasitas <= 2000 &&
+        data.deskripsi is string && data.deskripsi.size() <= 500 &&
+        data.colorAccent is string && data.colorAccent.size() == 7 && data.colorAccent.matches('^#[0-9A-Fa-f]{6}$') &&
+        data.active is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoomBooking(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'roomName', 'tanggal', 'jamMulai', 'jamSelesai',
+          'startMinutes', 'endMinutes', 'judulKegiatan', 'penyelenggara',
+          'picNama', 'jumlahPeserta', 'catatan', 'status', 'alasanBatal',
+          'createdByUid', 'createdByName', 'createdByRole', 'createdAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'roomId', 'roomName', 'tanggal', 'jamMulai', 'jamSelesai',
+          'startMinutes', 'endMinutes', 'judulKegiatan', 'penyelenggara',
+          'picNama', 'jumlahPeserta', 'catatan', 'status', 'alasanBatal',
+          'createdByUid', 'createdByName', 'createdByRole', 'createdAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.roomId) &&
+        data.roomName is string && data.roomName.size() >= 2 && data.roomName.size() <= 120 &&
+        data.tanggal is string && data.tanggal.size() == 10 && data.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.jamMulai is string && data.jamMulai.size() == 5 && data.jamMulai.matches('^\\d{2}:\\d{2}$') &&
+        data.jamSelesai is string && data.jamSelesai.size() == 5 && data.jamSelesai.matches('^\\d{2}:\\d{2}$') &&
+        data.startMinutes is number && data.startMinutes >= 0 && data.startMinutes < 1440 &&
+        data.endMinutes is number && data.endMinutes > data.startMinutes && data.endMinutes <= 1440 &&
+        data.judulKegiatan is string && data.judulKegiatan.size() >= 2 && data.judulKegiatan.size() <= 200 &&
+        data.penyelenggara is string && data.penyelenggara.size() >= 2 && data.penyelenggara.size() <= 160 &&
+        data.picNama is string && data.picNama.size() >= 2 && data.picNama.size() <= 120 &&
+        data.jumlahPeserta is number && data.jumlahPeserta >= 1 && data.jumlahPeserta <= 2000 &&
+        data.catatan is string && data.catatan.size() <= 1000 &&
+        isValidBookingStatus(data.status) &&
+        data.alasanBatal is string && data.alasanBatal.size() <= 400 &&
+        isValidId(data.createdByUid) &&
+        data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 120 &&
+        isValidRole(data.createdByRole) &&
+        data.createdAtLabel is string && data.createdAtLabel.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && (
+          (data.status == 'TERJADWAL' && data.alasanBatal == '') ||
+          (data.status == 'DIBATALKAN' && data.alasanBatal.size() <= 400)
         );
     }
 
@@ -747,6 +813,85 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(letterId) && isAdminOrSecretary();
+    }
+
+    // =========================================================================
+    // COLLECTION 8: /meetingRooms/{roomId} (MASTER RUANGAN RAPAT RSUD)
+    // =========================================================================
+    match /meetingRooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) && isActiveStaff() && existing().kapasitas >= 1;
+      allow list: if isSignedIn() && isActiveStaff() && existing().kapasitas >= 1;
+
+      allow create: if isSignedIn() &&
+        isValidId(roomId) &&
+        isValidMeetingRoom(incoming()) &&
+        incoming().id == roomId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdminOrSecretary();
+
+      allow update: if isSignedIn() &&
+        isValidId(roomId) &&
+        isValidMeetingRoom(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdminOrSecretary() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'namaRuangan', 'lokasi', 'kapasitas', 'deskripsi',
+          'colorAccent', 'active', 'sortOrder', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(roomId) && isAdminOrSecretary();
+    }
+
+    // =========================================================================
+    // COLLECTION 9: /roomBookings/{bookingId} (BOOKING RUANGAN ANTI-BENTROK)
+    // =========================================================================
+    match /roomBookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && isActiveStaff() &&
+        existing().status in ['TERJADWAL', 'DIBATALKAN'];
+      allow list: if isSignedIn() && isActiveStaff() &&
+        existing().status in ['TERJADWAL', 'DIBATALKAN'];
+
+      allow create: if isSignedIn() &&
+        isValidId(bookingId) &&
+        isValidRoomBooking(incoming()) &&
+        incoming().id == bookingId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status == 'TERJADWAL' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isActiveStaff();
+
+      allow update: if isSignedIn() &&
+        isValidId(bookingId) &&
+        isValidRoomBooking(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdByRole == existing().createdByRole &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Booking owner edits or cancels their active booking (terminal lock once DIBATALKAN)
+          (existing().status == 'TERJADWAL' &&
+            existing().createdByUid == request.auth.uid &&
+            isActiveStaff() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'roomId', 'roomName', 'tanggal', 'jamMulai', 'jamSelesai',
+              'startMinutes', 'endMinutes', 'judulKegiatan', 'penyelenggara',
+              'picNama', 'jumlahPeserta', 'catatan', 'status', 'alasanBatal', 'updatedAt'
+            ])) ||
+          // Action 2: Super Admin / Sekretaris administrative adjustment or cancellation
+          (isAdminOrSecretary() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'roomId', 'roomName', 'tanggal', 'jamMulai', 'jamSelesai',
+              'startMinutes', 'endMinutes', 'judulKegiatan', 'penyelenggara',
+              'picNama', 'jumlahPeserta', 'catatan', 'status', 'alasanBatal', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(bookingId) && isAdminOrSecretary();
     }
   }
 }

@@ -691,6 +691,191 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MeetingRoom": {
+      "title": "MeetingRoom",
+      "description": "Daftar master ruangan rapat RSUD (Ruang Rapat Direksi, Ruang Aula, Ruang Rapat Komite, dan ruangan tambahan yang dikelola Admin/Sekretaris).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "namaRuangan": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "lokasi": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "kapasitas": {
+          "type": "number"
+        },
+        "deskripsi": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "colorAccent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "minLength": 7,
+          "maxLength": 7
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "namaRuangan",
+        "lokasi",
+        "kapasitas",
+        "deskripsi",
+        "colorAccent",
+        "active",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomBooking": {
+      "title": "RoomBooking",
+      "description": "Jadwal pemesanan ruangan rapat RSUD dengan persetujuan otomatis anti-bentrok dan pencatatan pembatalan non-destruktif.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "roomId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "roomName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "tanggal": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "jamMulai": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "jamSelesai": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "startMinutes": {
+          "type": "number"
+        },
+        "endMinutes": {
+          "type": "number"
+        },
+        "judulKegiatan": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "penyelenggara": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "picNama": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "jumlahPeserta": {
+          "type": "number"
+        },
+        "catatan": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["TERJADWAL", "DIBATALKAN"]
+        },
+        "alasanBatal": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdByUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "createdByRole": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "SEKRETARIS", "DIREKTUR", "KABID", "KASI", "UNIT", "STAF_MANAJEMEN", "STAF_UNIT"]
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "roomName",
+        "tanggal",
+        "jamMulai",
+        "jamSelesai",
+        "startMinutes",
+        "endMinutes",
+        "judulKegiatan",
+        "penyelenggara",
+        "picNama",
+        "jumlahPeserta",
+        "catatan",
+        "status",
+        "alasanBatal",
+        "createdByUid",
+        "createdByName",
+        "createdByRole",
+        "createdAtLabel",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -725,6 +910,14 @@
     "/letterLogs/{letterId}": {
       "schema": { "$ref": "#/entities/LetterLog" },
       "description": "Log ekspedisi arsip surat berbasis QR dengan kode antrian otomatis, urgensi surat, dan bukti TTD digital pengajuan serta serah-terima."
+    },
+    "/meetingRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MeetingRoom" },
+      "description": "Master ruangan rapat RSUD (Ruang Rapat Direksi, Ruang Aula, Ruang Rapat Komite, dsb.) yang dapat dibaca seluruh pegawai aktif dan dikelola Super Admin/Sekretaris."
+    },
+    "/roomBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/RoomBooking" },
+      "description": "Jadwal booking ruangan rapat RSUD yang dapat dibaca dan dibuat oleh seluruh pegawai aktif dengan status otomatis TERJADWAL serta pembatalan oleh pembuat atau Admin/Sekretaris."
     }
   }
 }
