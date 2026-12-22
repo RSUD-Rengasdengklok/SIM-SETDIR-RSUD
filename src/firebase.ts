@@ -275,11 +275,20 @@ export async function ensureQrKioskAuth(): Promise<QrKioskAuthResult> {
   };
 }
 
+export function isFirebaseRateLimitError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  return code === 'auth/too-many-requests';
+}
+
 export function formatFirebaseAuthError(err: unknown): {
   message: string;
   needsEmailPasswordEnable?: boolean;
   needsAnonymousAuthEnable?: boolean;
   needsAuthorizedDomain?: boolean;
+  isRateLimited?: boolean;
 } {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -338,7 +347,8 @@ export function formatFirebaseAuthError(err: unknown): {
   if (code === 'auth/too-many-requests') {
     return {
       message:
-        'Terlalu banyak percobaan login gagal. Tunggu beberapa saat lalu coba kembali.',
+        'Batas sementara Firebase Authentication tercapai (terlalu banyak permintaan dalam waktu singkat). Akun tetap aman — tunggu 15–60 menit atau ganti jaringan internet/hotspot, lalu lanjutkan per 10 akun.',
+      isRateLimited: true,
     };
   }
   if (code === 'auth/requires-recent-login') {

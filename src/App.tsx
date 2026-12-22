@@ -74,6 +74,7 @@ import {
   deleteStaffAuthAccountWithPassword,
   formatFirebaseAuthError,
   googleProvider,
+  isFirebaseRateLimitError,
   signInStaffWithPassword,
   toStaffEmail,
   updateStaffPasswordWithOldPassword,
@@ -1138,6 +1139,12 @@ export default function App() {
       await updateStaffPasswordWithOldPassword(targetEmail, oldPassword, newPassword);
       return { newUsername: account.username, newEmail: targetEmail };
     } catch (err) {
+      if (isFirebaseRateLimitError(err)) {
+        return {
+          error: formatFirebaseAuthError(err).message,
+          rateLimited: true,
+        };
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
@@ -1148,7 +1155,7 @@ export default function App() {
         code === 'auth/user-not-found'
       ) {
         return {
-          error: 'Sandi lama tidak cocok (gunakan Mode 1 Pulihkan Lupa Sandi Total).',
+          error: 'Sandi lama tidak cocok (gunakan Mode Pulihkan Lupa Sandi Total).',
         };
       }
       return { error: formatFirebaseAuthError(err).message };
@@ -1196,6 +1203,12 @@ export default function App() {
       }
       return { newUsername: cleanNewUsername, newEmail };
     } catch (err) {
+      if (isFirebaseRateLimitError(err)) {
+        return {
+          error: formatFirebaseAuthError(err).message,
+          rateLimited: true,
+        };
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
@@ -1273,15 +1286,25 @@ export default function App() {
           newEmail,
           oldAuthDeleted: true,
         };
-      } catch {
+      } catch (deleteErr) {
+        const hitLimit = isFirebaseRateLimitError(deleteErr);
         return {
           newUsername: normalizedTarget,
           newEmail,
           oldAuthDeleted: false,
-          warning: `Akun bersih ${newEmail} sudah aktif, namun hapus otomatis ${oldAuthEmail} di Auth gagal (sandi akun lama berbeda).`,
+          rateLimited: hitLimit,
+          warning: hitLimit
+            ? `Akun bersih ${newEmail} sudah aktif, namun batas sementara Firebase tercapai saat menghapus ${oldAuthEmail}.`
+            : `Akun bersih ${newEmail} sudah aktif, namun hapus otomatis ${oldAuthEmail} di Auth gagal (sandi akun lama berbeda).`,
         };
       }
     } catch (err) {
+      if (isFirebaseRateLimitError(err)) {
+        return {
+          error: formatFirebaseAuthError(err).message,
+          rateLimited: true,
+        };
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
