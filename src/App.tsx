@@ -140,6 +140,7 @@ import {
   RoomBookingFormPayload,
   RoomBookingModule,
 } from './components/RoomBookingModule';
+import { RoomBookingQrKioskView } from './components/RoomBookingQrKioskView';
 import { RoomMonitorTvView } from './components/RoomMonitorTvView';
 import { BackupSecurityModule } from './components/BackupSecurityModule';
 import { SystemBlueprintView } from './components/SystemBlueprintView';
@@ -184,11 +185,18 @@ const ALL_NAV_ITEMS: {
   { id: 'blueprint', label: 'Perancangan Sistem', icon: BookOpen },
 ];
 
-function parseQrKioskUrlParams(): { mode: QrKioskMode; kode: string } | null {
+type AppQrKioskMode = QrKioskMode | 'booking-ruangan';
+
+function parseQrKioskUrlParams(): { mode: AppQrKioskMode; kode: string } | null {
   try {
     const params = new URLSearchParams(window.location.search);
     const mode = params.get('mode');
-    if (mode === 'surat-masuk' || mode === 'surat-terima' || mode === 'surat-serah') {
+    if (
+      mode === 'surat-masuk' ||
+      mode === 'surat-terima' ||
+      mode === 'surat-serah' ||
+      mode === 'booking-ruangan'
+    ) {
       return {
         mode,
         kode: (params.get('kode') || '').trim().toUpperCase(),
@@ -313,7 +321,7 @@ function createSnapshotRecord(
 export default function App() {
   // Zero-Login QR Kiosk Mode Detection (?mode=surat-masuk|surat-terima|surat-serah)
   const [qrKioskParams, setQrKioskParams] = useState<{
-    mode: QrKioskMode;
+    mode: AppQrKioskMode;
     kode: string;
   } | null>(() => parseQrKioskUrlParams());
 
@@ -1927,8 +1935,20 @@ export default function App() {
     setQrKioskParams(null);
   };
 
-  // Zero-Login QR Kiosk Route (?mode=surat-masuk|surat-terima|surat-serah)
+  const handleOpenRoomBookingQrKiosk = () => {
+    try {
+      window.history.replaceState({}, '', `${window.location.pathname}?mode=booking-ruangan`);
+    } catch {
+      // ignore history errors
+    }
+    setQrKioskParams({ mode: 'booking-ruangan', kode: '' });
+  };
+
+  // Zero-Login QR Kiosk Route (?mode=booking-ruangan | surat-masuk | surat-terima | surat-serah)
   if (qrKioskParams) {
+    if (qrKioskParams.mode === 'booking-ruangan') {
+      return <RoomBookingQrKioskView onExitToDashboard={handleExitQrKiosk} />;
+    }
     return (
       <LetterQrKioskView
         initialMode={qrKioskParams.mode}
@@ -2410,6 +2430,7 @@ export default function App() {
                     onDeleteRoom={handleDeleteMeetingRoom}
                     onSeedDefaultRooms={handleSeedDefaultMeetingRooms}
                     onOpenTvMonitor={() => setRoomMonitorMode(true)}
+                    onOpenQrBooking={handleOpenRoomBookingQrKiosk}
                     onExportSuccess={showToast}
                   />
                 )}

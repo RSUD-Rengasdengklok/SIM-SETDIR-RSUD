@@ -735,14 +735,14 @@ service cloud.firestore {
     // COLLECTION 5: /masterUnits/{unitId} (OFFICIAL 3-BIDANG & 8-SEKSI MASTER)
     // =========================================================================
     match /masterUnits/{unitId} {
-      allow get: if isSignedIn() && isValidId(unitId) && isActiveStaff() && isValidBidang(existing().bidang);
+      allow get: if isSignedIn() && isValidId(unitId) && isValidBidang(existing().bidang);
       allow list: if isSignedIn() && (
         isAdminOrSecretary() ||
-        (isActiveStaff() && existing().bidang in [
+        existing().bidang in [
           'Bidang Pelayanan Kesehatan',
           'Bidang Sarana Prasarana dan SDM',
           'Bagian Tata Usaha'
-        ])
+        ]
       );
 
       allow create: if isSignedIn() &&
@@ -847,8 +847,8 @@ service cloud.firestore {
     // COLLECTION 8: /meetingRooms/{roomId} (MASTER RUANGAN RAPAT RSUD)
     // =========================================================================
     match /meetingRooms/{roomId} {
-      allow get: if isSignedIn() && isValidId(roomId) && isActiveStaff() && existing().kapasitas >= 1;
-      allow list: if isSignedIn() && isActiveStaff() && existing().kapasitas >= 1;
+      allow get: if isSignedIn() && isValidId(roomId) && existing().kapasitas >= 1;
+      allow list: if isSignedIn() && existing().kapasitas >= 1;
 
       allow create: if isSignedIn() &&
         isValidId(roomId) &&
@@ -877,9 +877,9 @@ service cloud.firestore {
     // COLLECTION 9: /roomBookings/{bookingId} (BOOKING RUANGAN ANTI-BENTROK)
     // =========================================================================
     match /roomBookings/{bookingId} {
-      allow get: if isSignedIn() && isValidId(bookingId) && isActiveStaff() &&
+      allow get: if isSignedIn() && isValidId(bookingId) &&
         existing().status in ['TERJADWAL', 'DIBATALKAN'];
-      allow list: if isSignedIn() && isActiveStaff() &&
+      allow list: if isSignedIn() &&
         existing().status in ['TERJADWAL', 'DIBATALKAN'];
 
       allow create: if isSignedIn() &&
@@ -889,8 +889,7 @@ service cloud.firestore {
         incoming().createdByUid == request.auth.uid &&
         incoming().status == 'TERJADWAL' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isActiveStaff();
+        incoming().updatedAt == request.time;
 
       allow update: if isSignedIn() &&
         isValidId(bookingId) &&

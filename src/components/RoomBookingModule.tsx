@@ -8,11 +8,16 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  Download,
   Edit3,
+  ExternalLink,
   FileSpreadsheet,
   MapPin,
   Monitor,
   Plus,
+  Printer,
+  QrCode,
   Search,
   Settings2,
   Trash2,
@@ -33,11 +38,13 @@ import {
   SEKSI_LIST,
   UserAccount,
 } from '../types';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 import { canManageRooms } from '../utils/rbac';
 import {
   exportMeetingRoomsToExcel,
   exportRoomBookingsToExcel,
 } from '../utils/excelExport';
+import { buildBookingQrUrl, QrCodeImage } from './QrCodeImage';
 
 export interface RoomBookingFormPayload {
   roomId: string;
@@ -66,6 +73,7 @@ interface RoomBookingModuleProps {
   onDeleteRoom: (roomId: string) => Promise<boolean>;
   onSeedDefaultRooms: () => Promise<void>;
   onOpenTvMonitor: () => void;
+  onOpenQrBooking?: () => void;
   onExportSuccess?: (msg: string) => void;
 }
 
@@ -193,6 +201,7 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
   onDeleteRoom,
   onSeedDefaultRooms,
   onOpenTvMonitor,
+  onOpenQrBooking,
   onExportSuccess,
 }) => {
   const isRoomAdmin = canManageRooms(currentUser.role);
@@ -257,6 +266,31 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
   const [roomFormError, setRoomFormError] = useState<string | null>(null);
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
   const [seedingRooms, setSeedingRooms] = useState(false);
+
+  // Printable QR Booking Poster Modal State
+  const [qrPosterModalOpen, setQrPosterModalOpen] = useState(false);
+  const [qrBookingPng, setQrBookingPng] = useState('');
+  const [copiedQrUrl, setCopiedQrUrl] = useState(false);
+
+  const qrBookingUrl = useMemo(() => buildBookingQrUrl(), []);
+
+  const handleCopyQrUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(qrBookingUrl);
+      setCopiedQrUrl(true);
+      setTimeout(() => setCopiedQrUrl(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleDownloadQrPng = () => {
+    if (!qrBookingPng) return;
+    const link = document.createElement('a');
+    link.href = qrBookingPng;
+    link.download = 'QR-Booking-Ruangan-RSUD.png';
+    link.click();
+  };
 
   const activeRooms = useMemo(
     () =>
@@ -689,7 +723,11 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
-      <div className="bg-white border border-[#DDE6E4] rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div
+        className={`bg-white border border-[#DDE6E4] rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+          qrPosterModalOpen ? 'no-print' : ''
+        }`}
+      >
         <div className="min-w-0">
           <h1 className="font-display text-lg font-bold text-[#1E2F2D] tracking-tight">
             Booking Ruangan RSUD
@@ -715,6 +753,15 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
 
           <button
             type="button"
+            onClick={() => setQrPosterModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#3D5552] bg-white hover:border-[#CA9A24] border border-[#D5E1DF] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <QrCode className="w-4 h-4 text-[#CA9A24]" />
+            <span>Poster QR Booking</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenTvMonitor}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#3D5552] bg-[#F4F7F6] hover:bg-[#E7EFED] border border-[#DCE6E4] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -734,7 +781,11 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
       </div>
 
       {/* Live Operational Status Strip (3 Metrics, Single Elevation, Tabular Numerals) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div
+        className={`grid grid-cols-1 md:grid-cols-3 gap-4 ${
+          qrPosterModalOpen ? 'no-print' : ''
+        }`}
+      >
         <div className="bg-white border border-[#DDE6E4] rounded-2xl p-4">
           <div className="text-xs font-medium text-[#516663]">Ruangan Tersedia Saat Ini</div>
           <div className="mt-1.5 flex items-baseline gap-2">
@@ -784,7 +835,11 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
       </div>
 
       {/* Main Workspace Surface */}
-      <div className="bg-white border border-[#DDE6E4] rounded-2xl overflow-hidden">
+      <div
+        className={`bg-white border border-[#DDE6E4] rounded-2xl overflow-hidden ${
+          qrPosterModalOpen ? 'no-print' : ''
+        }`}
+      >
         {/* Sub-Tabs & Search Bar */}
         <div className="px-5 py-4 border-b border-[#E5ECEB] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 bg-[#F2F6F5] rounded-xl overflow-x-auto">
@@ -2325,6 +2380,130 @@ export const RoomBookingModule: React.FC<RoomBookingModuleProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL: POSTER QR BOOKING RUANGAN RSUD (SINGLE PRINTABLE POSTER) */}
+      {/* ==================================================================== */}
+      {qrPosterModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#1E2F2D]/55 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-[#DCE6E4] rounded-2xl max-w-lg w-full p-5 sm:p-6 space-y-5 my-auto shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[#EDF2F1] pb-4">
+              <div>
+                <h2 className="font-display font-bold text-lg text-[#1E2F2D]">
+                  Poster QR Booking Ruangan RSUD
+                </h2>
+                <p className="text-xs text-[#516663] mt-0.5">
+                  Cetak dan tempel di area ruang rapat atau meja Sekretariat agar pegawai cukup pindai dari HP tanpa login.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3D5552] hover:bg-[#2E423F] rounded-xl cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#F4C74E]" />
+                  <span>Cetak Poster</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrPosterModalOpen(false)}
+                  aria-label="Tutup modal poster QR booking"
+                  className="p-2 text-[#516663] hover:text-[#1E2F2D] bg-[#F3F7F6] rounded-xl cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Single Printable QR Poster Card */}
+            <div className="border border-[#DCE6E4] rounded-2xl p-6 bg-[#FAFDFC] flex flex-col items-center text-center space-y-4">
+              <div className="space-y-1">
+                <div className="text-xs font-bold tracking-wide text-[#3D5552]">
+                  SIM-SETDIR · BOOKING RUANGAN RAPAT RSUD
+                </div>
+                <div className="text-[11px] text-[#516663]">
+                  {activeRooms.map((r) => r.namaRuangan).join(' · ')}
+                </div>
+              </div>
+
+              <QrCodeImage
+                value={qrBookingUrl}
+                size={224}
+                alt="QR Code Booking Ruangan RSUD"
+                onDataUrlReady={setQrBookingPng}
+              />
+
+              <div className="w-full max-w-sm text-left bg-white border border-[#E3ECEA] rounded-xl p-3.5 space-y-1.5 text-xs text-[#3D5552]">
+                <div className="font-bold text-[#1E2F2D] text-center pb-1 border-b border-[#EDF2F1]">
+                  Cara Pesan Ruangan via Scan QR
+                </div>
+                <div>
+                  <span className="font-mono font-bold text-[#CA9A24]">01.</span> Pindai kode QR
+                  menggunakan kamera ponsel Anda.
+                </div>
+                <div>
+                  <span className="font-mono font-bold text-[#CA9A24]">02.</span> Pilih ruangan dan
+                  cek jadwal ruangan hari ini (deteksi bentrok otomatis).
+                </div>
+                <div>
+                  <span className="font-mono font-bold text-[#CA9A24]">03.</span> Isi kegiatan,
+                  unit, dan nama PIC lalu kirim — langsung terjadwal otomatis.
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 no-print">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyQrUrl()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#3D5552] bg-white border border-[#D5E1DF] hover:border-[#CA9A24] rounded-xl cursor-pointer whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedQrUrl ? 'Tautan Tersalin!' : 'Salin Tautan'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadQrPng}
+                  disabled={!qrBookingPng}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#3D5552] bg-white border border-[#D5E1DF] hover:border-[#CA9A24] disabled:opacity-50 rounded-xl cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#CA9A24]" />
+                  <span>Unduh PNG</span>
+                </button>
+                {onOpenQrBooking ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQrPosterModalOpen(false);
+                      onOpenQrBooking();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3D5552] hover:bg-[#2E423F] rounded-xl cursor-pointer whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#F4C74E]" />
+                    <span>Uji Form QR</span>
+                  </button>
+                ) : (
+                  <a
+                    href={qrBookingUrl}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3D5552] hover:bg-[#2E423F] rounded-xl whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#F4C74E]" />
+                    <span>Uji Form QR</span>
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FBF5E6] border border-[#EED38A] text-xs text-[#6B4E08] leading-relaxed no-print">
+              <strong>Info Scan Tanpa Login:</strong> Pastikan metode masuk{' '}
+              <strong>Anonymous</strong> sudah aktif di Firebase Console proyek{' '}
+              <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>{' '}
+              (<em>Authentication → Sign-in method → Anonymous → Enable</em>) agar seluruh pegawai
+              dapat langsung memesan ruangan lewat QR tanpa layar login.
+            </div>
           </div>
         </div>
       )}

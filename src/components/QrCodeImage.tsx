@@ -90,3 +90,11 @@ export function buildLetterQrUrl(
   }
   return `${base}?${params.toString()}`;
 }
+
+export function buildBookingQrUrl(): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const params = new URLSearchParams();
+  params.set('mode', 'booking-ruangan');
+  return `${base}?${params.toString()}`;
+}
+
