@@ -569,7 +569,10 @@ export default function App() {
     if (currentUser.role === 'SUPER_ADMIN') {
       unsubAccountCredentials = subscribeAccountCredentials(
         (map) => setCredentialsByUid(map),
-        handleListenerError
+        (err) => {
+          console.error('Brankas kredensial Super Admin gagal dimuat:', err);
+          setCredentialsByUid({});
+        }
       );
     } else {
       setCredentialsByUid({});

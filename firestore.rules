@@ -927,7 +927,7 @@ service cloud.firestore {
     // =========================================================================
     match /accountCredentials/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isSuperAdmin();
-      allow list: if isSignedIn() && isSuperAdmin() && existing().uid is string;
+      allow list: if isSignedIn() && isSuperAdmin();
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&
